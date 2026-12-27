@@ -7,6 +7,7 @@
 
 $ErrorActionPreference = "Stop"
 $env:Path = "$env:USERPROFILE\.cargo\bin;" + $env:Path
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 $keyPath = "$env:USERPROFILE\.tauri\vexa.key"
 if (-not (Test-Path $keyPath)) {
@@ -16,18 +17,21 @@ if (-not (Test-Path $keyPath)) {
 $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content $keyPath -Raw
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
 
-# Sync version in package.json, tauri.conf.json, and Cargo.toml
-$pkg = Get-Content "package.json" -Raw | ConvertFrom-Json
+# Sync version in package.json, tauri.conf.json, and Cargo.toml (UTF-8 without BOM)
+$pkgPath = Join-Path (Get-Location).Path "package.json"
+$pkg = Get-Content $pkgPath -Raw | ConvertFrom-Json
 $pkg.version = $Version
-$pkg | ConvertTo-Json -Depth 20 | Set-Content "package.json" -Encoding UTF8
+[System.IO.File]::WriteAllText($pkgPath, ($pkg | ConvertTo-Json -Depth 20), $utf8NoBom)
 
-$tauri = Get-Content "src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json
+$tauriPath = Join-Path (Get-Location).Path "src-tauri\tauri.conf.json"
+$tauri = Get-Content $tauriPath -Raw | ConvertFrom-Json
 $tauri.version = $Version
-$tauri | ConvertTo-Json -Depth 20 | Set-Content "src-tauri\tauri.conf.json" -Encoding UTF8
+[System.IO.File]::WriteAllText($tauriPath, ($tauri | ConvertTo-Json -Depth 20), $utf8NoBom)
 
-$cargo = Get-Content "src-tauri\Cargo.toml" -Raw
+$cargoPath = Join-Path (Get-Location).Path "src-tauri\Cargo.toml"
+$cargo = Get-Content $cargoPath -Raw
 $cargo = $cargo -replace '(?m)^version\s*=\s*"[^"]+"', "version = `"$Version`""
-Set-Content "src-tauri\Cargo.toml" -Value $cargo -Encoding UTF8
+[System.IO.File]::WriteAllText($cargoPath, $cargo, $utf8NoBom)
 
 npx.cmd tauri build
 if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
