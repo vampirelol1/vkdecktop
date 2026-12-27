@@ -1,0 +1,77 @@
+{
+  "name": "vkdesktop",
+  "version": "1.0.0",
+  "description": "Vexa — нативный клиент VK Музыки с FckCensor VK",
+  "main": "dist/main/index.cjs",
+  "scripts": {
+    "icons": "node scripts/generate-icons.mjs",
+    "build": "node scripts/generate-icons.mjs && node scripts/build.mjs",
+    "build:renderer": "node scripts/generate-icons.mjs && node ./node_modules/vite/bin/vite.js build",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "start": "electron .",
+    "typecheck": "tsc --noEmit",
+    "smoke": "electron . --smoke-test",
+    "dist:win": "npm.cmd run build && electron-builder --win portable dir"
+  },
+  "build": {
+    "appId": "com.vkx.desktop",
+    "productName": "Vexa",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "assets",
+        "to": "assets"
+      },
+      {
+        "from": "extensions",
+        "to": "extensions"
+      },
+      {
+        "from": "themes",
+        "to": "themes"
+      }
+    ],
+    "win": {
+      "target": [
+        "portable",
+        "dir"
+      ],
+      "icon": "assets/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "Vexa.exe"
+    }
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
+    "@xhayper/discord-rpc": "^1.2.1",
+    "hls.js": "^1.7.5",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^22.0.0",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^35.0.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.25.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0"
+  }
+}

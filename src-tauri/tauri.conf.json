@@ -1,0 +1,63 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Vexa",
+  "version": "1.0.0",
+  "identifier": "com.vkx.desktop",
+  "build": {
+    "beforeDevCommand": "npm.cmd run build:renderer",
+    "beforeBuildCommand": "npm.cmd run build:renderer",
+    "frontendDist": "../dist/renderer"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Vexa",
+        "url": "app.html",
+        "width": 1320,
+        "height": 840,
+        "minWidth": 940,
+        "minHeight": 620,
+        "decorations": false,
+        "resizable": true,
+        "visible": false,
+        "backgroundColor": "#0c0c10",
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "resources": {
+      "../assets": "assets",
+      "../themes": "themes",
+      "../extensions/fckcensor-vk/manifest.json": "extensions/fckcensor-vk/manifest.json"
+    },
+    "windows": {
+      "nsis": {
+        "displayLanguageSelector": false,
+        "languages": ["Russian", "English"]
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJDOTA4OTBDQjdDMzBEMjcKUldRbkRjTzNESW1Rdkhham1GT2FqalhFU1FHM0JtTFp1QkQrTkVuTVErKyttUDhUcEZtdWRVTGEK",
+      "endpoints": [
+        "https://github.com/vampirelol1/vkdecktop/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

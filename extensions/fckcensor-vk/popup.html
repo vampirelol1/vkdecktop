@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FckCensor VK</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<main>
+  <header class="top">
+    <img id="brandIcon" src="icons/48.png" alt="" width="36" height="36">
+    <div class="title">
+      <h1>FckCensor VK</h1>
+      <p>подмена треков на vk.ru</p>
+    </div>
+    <span id="state" class="pill" data-state="on"></span>
+  </header>
+
+  <div id="tabBar" class="tab-bar" hidden>
+    <span id="tabBarText"></span>
+    <button id="reloadTab" class="btn-sm" hidden>Обновить</button>
+  </div>
+
+  <section class="card">
+    <label class="switch">
+      <span><b>Расширение включено</b></span>
+      <input type="checkbox" id="enabled">
+    </label>
+    <label class="switch">
+      <span><b>Метка у подменённых треков</b><small>значок ⇄ после названия, если звук заменён</small></span>
+      <input type="checkbox" id="markReplaced">
+    </label>
+    <button id="open" class="primary wide">Открыть редактор подмен</button>
+    <p class="hint center" id="openHint">Быстрый вызов на vk.ru: <span class="keys"><kbd>Alt</kbd><kbd>Shift</kbd><kbd>F</kbd></span></p>
+  </section>
+
+  <section class="card" id="listCard">
+    <h2 id="listHeading">Автозамена по списку</h2>
+    <p class="hint" id="listStatus"></p>
+    <p class="hint" id="namesStatus"></p>
+    <button id="update" class="primary wide">Обновить список и названия</button>
+    <div id="updateProgress" class="progress" hidden><div id="updateProgressFill" class="progress-fill"></div></div>
+    <p class="hint" id="setupNote" hidden></p>
+    <div class="field" id="tokenBox" hidden>
+      <label for="yandexToken">OAuth-токен Яндекс Музыки <small>нужен, только если без него названия не загружаются; хранится у вас в браузере и уходит только на api.music.yandex.net</small></label>
+      <input type="password" id="yandexToken" autocomplete="off" spellcheck="false">
+      <button id="saveToken" class="wide">Сохранить токен</button>
+      <p class="hint" id="tokenStatus"></p>
+    </div>
+  </section>
+
+  <section class="card" id="selfCard">
+    <h2>Обновление расширения</h2>
+    <p class="hint" id="selfStatus"></p>
+    <div id="selfNotes" class="hint" hidden></div>
+    <button id="selfInstall" class="primary wide" hidden>Установить обновление</button>
+    <button id="selfCheck" class="wide">Проверить обновления</button>
+  </section>
+
+  <details class="card" id="diag">
+    <summary>Что-то не работает</summary>
+    <p class="hint">Откройте vk.ru, повторите проблему (включите трек, откройте текст или карточку артиста), затем нажмите кнопку — скачается .txt-файл без токенов и личных данных.</p>
+    <div class="row report-actions">
+      <button id="copyReport" class="wide">Скачать отчёт (.txt)</button>
+      <button id="saveReportAs" class="btn-icon" type="button" title="Выбрать папку для сохранения отчётов" aria-label="Выбрать папку для сохранения отчётов">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+        </svg>
+      </button>
+    </div>
+    <p class="hint" id="reportStatus"></p>
+    <textarea id="reportText" readonly rows="6" hidden></textarea>
+  </details>
+</main>
+<script src="popup.js"></script>
+</body>
+</html>

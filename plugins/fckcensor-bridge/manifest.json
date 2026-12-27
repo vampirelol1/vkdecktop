@@ -1,0 +1,10 @@
+{
+  "id": "fckcensor-bridge",
+  "name": "FckCensor Bridge",
+  "version": "0.1.0",
+  "description": "Готовый мост для подключения вашего скрипта/репозитория FckCensor (перехват аудио, подмена треков и метаданных)",
+  "author": "VKdesktop",
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "defaultEnabled": true
+}
