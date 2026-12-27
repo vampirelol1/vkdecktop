@@ -19,17 +19,17 @@ $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
 
 # Sync version in package.json, tauri.conf.json, and Cargo.toml (UTF-8 without BOM)
 $pkgPath = Join-Path (Get-Location).Path "package.json"
-$pkg = Get-Content $pkgPath -Raw | ConvertFrom-Json
+$pkg = [System.IO.File]::ReadAllText($pkgPath, $utf8NoBom) | ConvertFrom-Json
 $pkg.version = $Version
 [System.IO.File]::WriteAllText($pkgPath, ($pkg | ConvertTo-Json -Depth 20), $utf8NoBom)
 
 $tauriPath = Join-Path (Get-Location).Path "src-tauri\tauri.conf.json"
-$tauri = Get-Content $tauriPath -Raw | ConvertFrom-Json
+$tauri = [System.IO.File]::ReadAllText($tauriPath, $utf8NoBom) | ConvertFrom-Json
 $tauri.version = $Version
 [System.IO.File]::WriteAllText($tauriPath, ($tauri | ConvertTo-Json -Depth 20), $utf8NoBom)
 
 $cargoPath = Join-Path (Get-Location).Path "src-tauri\Cargo.toml"
-$cargo = Get-Content $cargoPath -Raw
+$cargo = [System.IO.File]::ReadAllText($cargoPath, $utf8NoBom)
 $cargo = $cargo -replace '(?m)^version\s*=\s*"[^"]+"', "version = `"$Version`""
 [System.IO.File]::WriteAllText($cargoPath, $cargo, $utf8NoBom)
 

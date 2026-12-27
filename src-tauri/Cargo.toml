@@ -1,7 +1,7 @@
 [package]
 name = "vk-x-desktop"
 version = "1.0.1"
-description = "VK X Desktop вЂ” РЅР°С‚РёРІРЅС‹Р№ РєР»РёРµРЅС‚ VK РњСѓР·С‹РєРё СЃ FckCensor VK"
+description = "VK X Desktop — нативный клиент VK Музыки с FckCensor VK"
 authors = ["VK X Desktop"]
 edition = "2021"
 
