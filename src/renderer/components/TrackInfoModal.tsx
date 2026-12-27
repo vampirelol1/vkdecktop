@@ -104,7 +104,7 @@ export function TrackInfoModal({ track, onClose, onArtistClick, onOverride, onDo
           </div>
           <div className="info-cell full">
             <span>FckCensor VK</span>
-            <b style={{ color: track.isReplaced ? '#56dc6e' : undefined }}>
+            <b style={{ color: track.isReplaced ? 'var(--success-text)' : undefined }}>
               {track.isReplaced ? '⇄ Подменён (чистая/расширенная версия)' : track.isRestricted ? '! Ограничен VK' : 'Оригинал VK'}
             </b>
           </div>

@@ -43,12 +43,27 @@ export async function extractCoverAccent(imageUrl: string): Promise<string | nul
     img.crossOrigin = 'anonymous';
     img.referrerPolicy = 'no-referrer';
 
+    let settled = false;
     const finish = (val: string | null) => {
-      colorCache.set(imageUrl, val);
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
+      if (val !== null) {
+        if (colorCache.size >= 200) {
+          const oldest = colorCache.keys().next().value;
+          if (oldest !== undefined) colorCache.delete(oldest);
+        }
+        colorCache.set(imageUrl, val);
+      }
       resolve(val);
     };
 
-    const timer = window.setTimeout(() => finish(null), 3000);
+    const timer = window.setTimeout(() => {
+      img.src = '';
+      finish(null);
+    }, 3000);
 
     img.onload = () => {
       window.clearTimeout(timer);

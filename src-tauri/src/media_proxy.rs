@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io::SeekFrom;
-use std::path::PathBuf;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use axum::body::Body;
@@ -22,18 +23,8 @@ use url::Url;
 
 static HLS_URI_ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"URI="([^"]+)""#).unwrap());
 
-const ALLOWED_HOST_SUFFIXES: &[&str] = &[
-    "vkuseraudio.net",
-    "vkuseraudio.com",
-    "userapi.com",
-    "vk-cdn.net",
-    "vk.me",
-    "avatars.yandex.net",
-    "music-avatars.music.yandex.net",
-    "raw.githubusercontent.com",
-    "github.com",
-    "objects.githubusercontent.com",
-];
+const PROXY_USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 #[derive(Clone)]
 struct ProxyState {
@@ -62,7 +53,8 @@ impl MediaProxy {
         let base_url = format!("http://127.0.0.1:{}/{token}", addr.port());
 
         let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| format!("Failed to build proxy HTTP client: {e}"))?;
 
@@ -140,14 +132,69 @@ pub fn is_hls_url(url: &str) -> bool {
     without_q.ends_with(".m3u8")
 }
 
-fn is_allowed_host(host: &str) -> bool {
-    let h = host.to_lowercase();
-    ALLOWED_HOST_SUFFIXES
-        .iter()
-        .any(|suffix| h == *suffix || h.ends_with(&format!(".{suffix}")))
+pub fn unwrap_proxy_url(url: &str) -> Option<String> {
+    if !url.starts_with("http://127.0.0.1:") {
+        return None;
+    }
+    let parsed = Url::parse(url).ok()?;
+    if !parsed.path().contains("/proxy/") {
+        return None;
+    }
+    parsed
+        .query_pairs()
+        .find(|(k, _)| k == "url")
+        .map(|(_, v)| v.into_owned())
 }
 
-fn mime_for_path(path: &PathBuf) -> &'static str {
+fn is_disallowed_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))
+        }
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || is_ula
+                || is_link_local
+                || v6.to_ipv4_mapped().map(|v4| is_disallowed_ip(IpAddr::V4(v4))).unwrap_or(false)
+        }
+    }
+}
+
+pub fn is_public_upstream_host(url: &Url) -> bool {
+    if !matches!(url.scheme(), "https" | "http") {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let h = host.trim().trim_end_matches('.').to_lowercase();
+    if h.is_empty()
+        || h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".internal")
+    {
+        return false;
+    }
+    let bare = h.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return !is_disallowed_ip(ip);
+    }
+    true
+}
+
+fn mime_for_path(path: &Path) -> &'static str {
     match path
         .extension()
         .and_then(|e| e.to_str())
@@ -367,19 +414,24 @@ async fn handle_proxy(
     let Ok(parsed) = Url::parse(target) else {
         return cors_error(StatusCode::BAD_REQUEST, "Invalid target url");
     };
-    if parsed.scheme() != "https" {
-        return cors_error(StatusCode::FORBIDDEN, "Only https upstream allowed");
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return cors_error(StatusCode::FORBIDDEN, "Only http/https upstream allowed");
     }
     let Some(host) = parsed.host_str() else {
         return cors_error(StatusCode::BAD_REQUEST, "Missing host");
     };
-    if !is_allowed_host(host) {
+    if !is_public_upstream_host(&parsed) {
         return cors_error(StatusCode::FORBIDDEN, "Host not allowed");
     }
 
-    let mut req = state.client.get(parsed.clone());
+    let mut req = state.client.get(parsed.clone()).header(header::USER_AGENT, PROXY_USER_AGENT);
     let host_lc = host.to_lowercase();
-    if host_lc.contains("vkuseraudio") || host_lc.contains("userapi.com") {
+    if host_lc.contains("vkuseraudio")
+        || host_lc.contains("userapi.com")
+        || host_lc.contains("vk-cdn.net")
+        || host_lc.contains("vkuser.net")
+        || host_lc.contains("mycdn.me")
+    {
         req = req
             .header("Referer", "https://vk.com/")
             .header("Origin", "https://vk.com");
@@ -404,7 +456,9 @@ async fn handle_proxy(
         .unwrap_or("")
         .to_lowercase();
 
+    let final_url_str = upstream.url().as_str();
     let is_manifest = is_hls_url(target)
+        || is_hls_url(final_url_str)
         || content_type_str.contains("mpegurl")
         || content_type_str.contains("m3u8");
 
@@ -440,7 +494,7 @@ async fn handle_proxy(
 
     let stream = upstream
         .bytes_stream()
-        .map(|res| res.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e)));
+        .map(|res| res.map_err(std::io::Error::other));
     let mut resp = Response::new(Body::from_stream(stream));
     *resp.status_mut() = status;
     *resp.headers_mut() = resp_headers;
@@ -480,5 +534,23 @@ mod tests {
         assert_eq!(parse_range_header("bytes=500-", 1000), Some((500, 999)));
         assert_eq!(parse_range_header("bytes=-100", 1000), Some((900, 999)));
         assert_eq!(parse_range_header("bytes=1000-1005", 1000), None);
+    }
+
+    #[test]
+    fn public_upstream_host_and_unwrap_work() {
+        assert!(!is_public_upstream_host(&Url::parse("http://127.0.0.1:8080/x").unwrap()));
+        assert!(!is_public_upstream_host(&Url::parse("https://192.168.1.10/x").unwrap()));
+        assert!(!is_public_upstream_host(&Url::parse("https://10.0.0.1/x").unwrap()));
+        assert!(!is_public_upstream_host(&Url::parse("https://localhost/x").unwrap()));
+        assert!(!is_public_upstream_host(&Url::parse("https://[::1]/x").unwrap()));
+        assert!(!is_public_upstream_host(&Url::parse("file:///etc/passwd").unwrap()));
+        assert!(is_public_upstream_host(&Url::parse("https://avatars.mds.yandex.net/get-music-content/1/2/m200x200").unwrap()));
+        assert!(is_public_upstream_host(&Url::parse("https://cdn.vkuseraudio.net/audio/index.m3u8").unwrap()));
+        let wrapped = "http://127.0.0.1:45555/tok/proxy/stream.m3u8?url=https%3A%2F%2Fcdn.vkuseraudio.net%2Fa.m3u8%3Fx%3D1";
+        assert_eq!(
+            unwrap_proxy_url(wrapped),
+            Some("https://cdn.vkuseraudio.net/a.m3u8?x=1".to_string())
+        );
+        assert_eq!(unwrap_proxy_url("https://cdn.vkuseraudio.net/a.m3u8"), None);
     }
 }

@@ -1,4 +1,4 @@
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Sender, SyncSender};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -10,7 +10,15 @@ enum RpcMsg {
     ApplySettings(DiscordRpcSettings),
     Reconnect,
     UpdateTrack(Option<TrackState>),
-    Shutdown,
+    Shutdown(Option<SyncSender<()>>),
+}
+
+fn ensure_min_two_chars(s: String) -> String {
+    if s.chars().count() == 1 {
+        format!("{s} ")
+    } else {
+        s
+    }
 }
 
 pub struct DiscordRpcManager {
@@ -33,7 +41,7 @@ impl DiscordRpcManager {
             let mut current_track: Option<TrackState> = None;
             let mut client: Option<DiscordIpcClient> = None;
             let mut connected = false;
-            let mut last_attempt = std::time::Instant::now() - Duration::from_secs(60);
+            let mut last_attempt: Option<std::time::Instant> = None;
 
             let set_status = |next: DiscordStatus| {
                 if let Ok(mut g) = status_bg.write() {
@@ -50,52 +58,72 @@ impl DiscordRpcManager {
             };
 
             let push_activity = |client: &mut Option<DiscordIpcClient>,
-                                 connected: bool,
+                                 connected: &mut bool,
                                  settings: &DiscordRpcSettings,
                                  track: &Option<TrackState>| {
-                if !connected {
+                if !*connected {
                     return;
                 }
-                let Some(c) = client.as_mut() else { return };
-                match track {
-                    Some(t) if t.is_playing || settings.show_when_paused => {
-                        let details: String = t.title.chars().take(128).collect();
-                        let base_state: String = t.artist.chars().take(118).collect();
-                        let state_str = if t.is_playing {
-                            if base_state.is_empty() { "Vexa".to_string() } else { base_state }
-                        } else {
-                            format!("{base_state} (пауза)")
-                        };
-                        let mut act = activity::Activity::new()
-                            .details(if details.is_empty() { "VK Музыка" } else { &details })
-                            .state(&state_str);
+                let res = {
+                    let Some(c) = client.as_mut() else { return };
+                    match track {
+                        Some(t) if t.is_playing || settings.show_when_paused => {
+                            let raw_details: String = t.title.chars().take(128).collect();
+                            let details = ensure_min_two_chars(if raw_details.trim().is_empty() {
+                                "VK Музыка".to_string()
+                            } else {
+                                raw_details
+                            });
+                            let base_state: String = t.artist.chars().take(118).collect();
+                            let state_str = ensure_min_two_chars(if t.is_playing {
+                                if base_state.trim().is_empty() {
+                                    "Vexa".to_string()
+                                } else {
+                                    base_state
+                                }
+                            } else if base_state.trim().is_empty() {
+                                "Vexa (пауза)".to_string()
+                            } else {
+                                format!("{base_state} (пауза)")
+                            });
+                            let mut act = activity::Activity::new()
+                                .details(&details)
+                                .state(&state_str);
 
-                        if settings.show_timestamps && t.is_playing {
-                            let now_s = SystemTime::now()
-                                .duration_since(UNIX_EPOCH)
-                                .map(|d| d.as_secs() as i64)
-                                .unwrap_or(0);
-                            let start_s = now_s - (t.current_time.max(0.0).round() as i64);
-                            let mut ts = activity::Timestamps::new().start(start_s);
-                            if t.duration > 0.0 {
-                                ts = ts.end(start_s + t.duration.round() as i64);
+                            if settings.show_timestamps && t.is_playing {
+                                let now_s = SystemTime::now()
+                                    .duration_since(UNIX_EPOCH)
+                                    .map(|d| d.as_secs() as i64)
+                                    .unwrap_or(0);
+                                let start_s = now_s - (t.current_time.max(0.0).round() as i64);
+                                let mut ts = activity::Timestamps::new().start(start_s);
+                                if t.duration.is_finite() && t.duration > 0.0 {
+                                    ts = ts.end(start_s + t.duration.round() as i64);
+                                }
+                                act = act.timestamps(ts);
                             }
-                            act = act.timestamps(ts);
-                        }
 
-                        let mut assets = activity::Assets::new().large_text("Vexa • VK Музыка");
-                        if settings.show_cover_art
-                            && (t.cover_url.starts_with("http://") || t.cover_url.starts_with("https://"))
-                        {
-                            assets = assets.large_image(&t.cover_url);
-                        }
-                        act = act.assets(assets);
+                            let mut assets = activity::Assets::new().large_text("Vexa • VK Музыка");
+                            if settings.show_cover_art
+                                && t.cover_url.starts_with("https://")
+                                && t.cover_url.len() <= 256
+                            {
+                                assets = assets.large_image(&t.cover_url);
+                            }
+                            act = act.assets(assets);
 
-                        let _ = c.set_activity(act);
+                            c.set_activity(act)
+                        }
+                        _ => c.clear_activity(),
                     }
-                    _ => {
-                        let _ = c.clear_activity();
-                    }
+                };
+                if let Err(e) = res {
+                    disconnect(client, connected);
+                    set_status(DiscordStatus {
+                        state: "error".to_string(),
+                        username: None,
+                        error: Some(format!("Соединение с Discord прервано: {e}")),
+                    });
                 }
             };
 
@@ -136,7 +164,7 @@ impl DiscordRpcManager {
                                 username: Some("Discord".to_string()),
                                 error: None,
                             });
-                            push_activity(client, *connected, settings, track);
+                            push_activity(client, connected, settings, track);
                         }
                         Err(e) => {
                             set_status(DiscordStatus {
@@ -158,7 +186,7 @@ impl DiscordRpcManager {
 
             // Initial auto-connect if enabled
             if settings.enabled && !settings.client_id.trim().is_empty() {
-                last_attempt = std::time::Instant::now();
+                last_attempt = Some(std::time::Instant::now());
                 try_connect(&mut client, &mut connected, &settings, &current_track);
             }
 
@@ -177,31 +205,44 @@ impl DiscordRpcManager {
                                 error: None,
                             });
                         } else if need_reconnect {
-                            last_attempt = std::time::Instant::now();
+                            last_attempt = Some(std::time::Instant::now());
                             try_connect(&mut client, &mut connected, &settings, &current_track);
                         } else {
-                            push_activity(&mut client, connected, &settings, &current_track);
+                            push_activity(&mut client, &mut connected, &settings, &current_track);
                         }
                     }
                     Ok(RpcMsg::Reconnect) => {
-                        last_attempt = std::time::Instant::now();
+                        last_attempt = Some(std::time::Instant::now());
                         try_connect(&mut client, &mut connected, &settings, &current_track);
                     }
                     Ok(RpcMsg::UpdateTrack(track)) => {
                         current_track = track;
-                        push_activity(&mut client, connected, &settings, &current_track);
+                        push_activity(&mut client, &mut connected, &settings, &current_track);
                     }
-                    Ok(RpcMsg::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Ok(RpcMsg::Shutdown(ack)) => {
+                        if let Some(ref mut c) = client {
+                            let _ = c.clear_activity();
+                        }
+                        disconnect(&mut client, &mut connected);
+                        if let Some(tx) = ack {
+                            let _ = tx.try_send(());
+                        }
+                        break;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
                         disconnect(&mut client, &mut connected);
                         break;
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let ready_to_retry = last_attempt
+                            .map(|t| t.elapsed() >= Duration::from_secs(15))
+                            .unwrap_or(true);
                         if settings.enabled
                             && !settings.client_id.trim().is_empty()
                             && !connected
-                            && last_attempt.elapsed() >= Duration::from_secs(15)
+                            && ready_to_retry
                         {
-                            last_attempt = std::time::Instant::now();
+                            last_attempt = Some(std::time::Instant::now());
                             try_connect(&mut client, &mut connected, &settings, &current_track);
                         }
                     }
@@ -229,6 +270,9 @@ impl DiscordRpcManager {
     }
 
     pub fn shutdown(&self) {
-        let _ = self.tx.send(RpcMsg::Shutdown);
+        let (ack_tx, ack_rx) = mpsc::sync_channel::<()>(1);
+        if self.tx.send(RpcMsg::Shutdown(Some(ack_tx))).is_ok() {
+            let _ = ack_rx.recv_timeout(Duration::from_millis(250));
+        }
     }
 }

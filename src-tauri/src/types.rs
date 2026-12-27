@@ -38,6 +38,10 @@ pub struct DiscordRpcSettingsPatch {
     pub show_when_paused: Option<bool>,
 }
 
+fn default_zero_opt() -> Option<f64> {
+    Some(0.0)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EqSettings {
@@ -47,11 +51,11 @@ pub struct EqSettings {
     pub preset: String,
     #[serde(default = "default_eq_gains")]
     pub gains: Vec<f64>,
-    #[serde(default)]
+    #[serde(default = "default_zero_opt", skip_serializing_if = "Option::is_none")]
     pub preamp: Option<f64>,
-    #[serde(default)]
+    #[serde(default = "default_zero_opt", skip_serializing_if = "Option::is_none")]
     pub bass_boost: Option<f64>,
-    #[serde(default = "default_surround")]
+    #[serde(default = "default_surround", skip_serializing_if = "Option::is_none")]
     pub surround: Option<String>,
 }
 

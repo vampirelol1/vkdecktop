@@ -166,9 +166,25 @@ export function App() {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [dynamicAccentHex, setDynamicAccentHex] = useState<string | null>(null);
   const [stats, setStats] = useState<ListeningStats>(() => {
-    const saved = readJsonStorage<ListeningStats | null>(STATS_KEY, null);
-    if (!saved || !Array.isArray(saved.hours) || saved.hours.length !== 24) return EMPTY_STATS;
-    return saved;
+    const saved = readJsonStorage<Partial<ListeningStats> | null>(STATS_KEY, null);
+    if (
+      !saved ||
+      !Array.isArray(saved.hours) ||
+      saved.hours.length !== 24 ||
+      !saved.tracks ||
+      typeof saved.tracks !== 'object' ||
+      !saved.artists ||
+      typeof saved.artists !== 'object'
+    ) {
+      return EMPTY_STATS;
+    }
+    return {
+      ...EMPTY_STATS,
+      ...saved,
+      hours: saved.hours,
+      tracks: saved.tracks,
+      artists: saved.artists,
+    };
   });
   const [lyrics, setLyrics] = useState<VkLyricsResult | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
@@ -194,9 +210,15 @@ export function App() {
   const stageRef = useRef<HTMLElement | null>(null);
   const artistReqIdRef = useRef(0);
   const playlistReqIdRef = useRef(0);
+  const lyricsReqIdRef = useRef(0);
+  const searchReqIdRef = useRef(0);
+  const submittedSearchQueryRef = useRef('');
+  const authEpochRef = useRef(0);
+  const seekDragCleanupRef = useRef<(() => void) | null>(null);
+  const eqTimerRef = useRef<number | null>(null);
   const [downloadingKeys, setDownloadingKeys] = useState<Set<string>>(() => new Set());
   const [infoTrack, setInfoTrack] = useState<VkTrack | null>(null);
-  const [lrcModalOpen, setLrcModalOpen] = useState(false);
+  const [lrcTarget, setLrcTarget] = useState<VkTrack | null>(null);
   const [downloadsFilter, setDownloadsFilter] = useState('');
   const [historyFilter, setHistoryFilter] = useState('');
   const [editingPlId, setEditingPlId] = useState<string | null>(null);
@@ -370,7 +392,7 @@ export function App() {
   const visualizerMode: VisualizerMode = settings?.visualizerMode ?? 'bars';
   const markReplaced = fck?.settings.markReplaced !== false;
   const engine = useAudioEngine(
-    settings?.volume ?? 0.85,
+    settings?.volume,
     currentEq,
     persistVolume,
     recordHistory,
@@ -405,6 +427,8 @@ export function App() {
 
     return () => {
       if (volTimerRef.current !== null) window.clearTimeout(volTimerRef.current);
+      if (eqTimerRef.current !== null) window.clearTimeout(eqTimerRef.current);
+      seekDragCleanupRef.current?.();
       offSettings();
       offAuth();
       offMax();
@@ -458,6 +482,7 @@ export function App() {
 
   // Single shared lyrics fetch for Drawer, Focus Mode & Mini-Player (custom LRC takes priority)
   const loadLyricsForTrack = useCallback((track: VkTrack | null) => {
+    const reqId = ++lyricsReqIdRef.current;
     if (!track) {
       setLyrics(null);
       setLyricsLoading(false);
@@ -471,21 +496,24 @@ export function App() {
       setLyricsLoading(false);
       return;
     }
-    let cancelled = false;
     setLyricsLoading(true);
     setLyrics(null);
     void window.vkDesktop.getLyrics(track).then((res) => {
-      if (!cancelled) {
+      if (lyricsReqIdRef.current === reqId) {
         setLyrics(res);
         setLyricsLoading(false);
       }
     });
-    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
-    return loadLyricsForTrack(engine.state.currentTrack);
-  }, [engine.state.currentTrack?.key, loadLyricsForTrack]);
+    loadLyricsForTrack(engine.state.currentTrack);
+  }, [
+    engine.state.currentTrack?.key,
+    engine.state.currentTrack?.lyricsUrl,
+    engine.state.currentTrack?.isReplaced,
+    loadLyricsForTrack,
+  ]);
 
   // App version & automatic update check on startup
   useEffect(() => {
@@ -536,15 +564,18 @@ export function App() {
     }
   }, [pushToast]);
 
+  const hasSettings = Boolean(settings);
+  const autoCheckUpdates = settings?.autoCheckUpdates !== false;
   useEffect(() => {
-    if (!settings || startupUpdateCheckedRef.current) return;
-    if (settings.autoCheckUpdates === false || !window.vkDesktop.checkAppUpdate) return;
-    startupUpdateCheckedRef.current = true;
+    if (!hasSettings || startupUpdateCheckedRef.current) return;
+    if (!autoCheckUpdates || !window.vkDesktop.checkAppUpdate) return;
     const t = window.setTimeout(() => {
+      if (startupUpdateCheckedRef.current) return;
+      startupUpdateCheckedRef.current = true;
       void handleCheckUpdate(true);
     }, 3000);
     return () => window.clearTimeout(t);
-  }, [settings, handleCheckUpdate]);
+  }, [hasSettings, autoCheckUpdates, handleCheckUpdate]);
 
   // Accumulate active listening duration every 5s
   useEffect(() => {
@@ -580,75 +611,106 @@ export function App() {
     return () => clearInterval(timer);
   }, [engine.state.isPlaying, engine.state.currentTrack]);
 
-  // Global keyboard shortcuts
+  // Global keyboard shortcuts (stable listener via ref, layout-independent e.code)
+  const keyStateRef = useRef({
+    engine,
+    focusOpen,
+    eqOpen,
+    overrideTarget,
+    infoTrack,
+    lrcTarget,
+    sleepMenuOpen,
+    contextMenu,
+    cmdOpen,
+    miniMode,
+    pushToast,
+    toggleMiniMode: () => {},
+  });
+  keyStateRef.current.engine = engine;
+  keyStateRef.current.focusOpen = focusOpen;
+  keyStateRef.current.eqOpen = eqOpen;
+  keyStateRef.current.overrideTarget = overrideTarget;
+  keyStateRef.current.infoTrack = infoTrack;
+  keyStateRef.current.lrcTarget = lrcTarget;
+  keyStateRef.current.sleepMenuOpen = sleepMenuOpen;
+  keyStateRef.current.contextMenu = contextMenu;
+  keyStateRef.current.cmdOpen = cmdOpen;
+  keyStateRef.current.miniMode = miniMode;
+  keyStateRef.current.pushToast = pushToast;
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const s = keyStateRef.current;
       const target = e.target as HTMLElement | null;
       const inInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
 
-      if (e.ctrlKey && e.key.toLowerCase() === 'k') {
+      if (e.ctrlKey && e.code === 'KeyM' && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        s.toggleMiniMode();
+        return;
+      }
+      if (!s.miniMode && e.ctrlKey && e.code === 'KeyK' && !e.altKey && !e.metaKey) {
         e.preventDefault();
         searchInputRef.current?.focus();
         return;
       }
-      if (e.ctrlKey && e.key.toLowerCase() === 'p') {
+      if (!s.miniMode && e.ctrlKey && e.code === 'KeyP' && !e.altKey && !e.metaKey) {
         e.preventDefault();
         setCmdOpen((v) => !v);
         return;
       }
-      if (e.ctrlKey && e.key.toLowerCase() === 'm') {
-        e.preventDefault();
-        void toggleMiniMode();
-        return;
-      }
       if (e.key === 'Escape') {
-        if (cmdOpen) setCmdOpen(false);
-        else if (contextMenu) setContextMenu(null);
-        else if (sleepMenuOpen) setSleepMenuOpen(false);
-        else if (focusOpen) setFocusOpen(false);
-        else if (eqOpen) setEqOpen(false);
-        else if (overrideTarget) setOverrideTarget(null);
+        if (s.cmdOpen) setCmdOpen(false);
+        else if (s.contextMenu) setContextMenu(null);
+        else if (s.lrcTarget) setLrcTarget(null);
+        else if (s.infoTrack) setInfoTrack(null);
+        else if (s.overrideTarget) setOverrideTarget(null);
+        else if (s.eqOpen) setEqOpen(false);
+        else if (s.sleepMenuOpen) setSleepMenuOpen(false);
+        else if (s.focusOpen) setFocusOpen(false);
         return;
       }
       if (inInput) return;
 
-      const lower = e.key.toLowerCase();
-      if (e.code === 'Space') {
+      if (e.code === 'Space' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
-        engine.togglePlayPause();
-      } else if (e.ctrlKey && e.key === 'ArrowRight') {
-        engine.playNext();
-      } else if (e.ctrlKey && e.key === 'ArrowLeft') {
-        engine.playPrev();
-      } else if (e.key === 'ArrowRight') {
-        engine.seekRelative(5);
-      } else if (e.key === 'ArrowLeft') {
-        engine.seekRelative(-5);
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        engine.setVolume(engine.state.volume + 0.05);
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        engine.setVolume(engine.state.volume - 0.05);
-      } else if (lower === 'l') {
-        setDrawerTab((v) => (v === 'lyrics' ? null : 'lyrics'));
-      } else if (lower === 'e') {
-        setEqOpen((v) => !v);
-      } else if (lower === 'm') {
-        engine.toggleMute();
-      } else if (lower === 's') {
-        engine.toggleShuffle();
-        pushToast(!engine.state.shuffle ? 'Перемешивание включено' : 'Перемешивание выключено', 'info');
-      } else if (lower === 'r') {
-        engine.cycleRepeat();
-      } else if (lower === 'f' && engine.state.currentTrack) {
-        setFocusOpen((v) => !v);
+        s.engine.togglePlayPause();
+      } else if (e.ctrlKey && e.code === 'ArrowRight' && !e.altKey && !e.metaKey) {
+        s.engine.playNext();
+      } else if (e.ctrlKey && e.code === 'ArrowLeft' && !e.altKey && !e.metaKey) {
+        s.engine.playPrev();
+      } else if (!e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (e.code === 'ArrowRight') {
+          s.engine.seekRelative(5);
+        } else if (e.code === 'ArrowLeft') {
+          s.engine.seekRelative(-5);
+        } else if (e.code === 'ArrowUp') {
+          e.preventDefault();
+          s.engine.setVolume(s.engine.state.volume + 0.05);
+        } else if (e.code === 'ArrowDown') {
+          e.preventDefault();
+          s.engine.setVolume(s.engine.state.volume - 0.05);
+        } else if (e.code === 'KeyM') {
+          s.engine.toggleMute();
+        } else if (e.code === 'KeyS') {
+          s.engine.toggleShuffle();
+          s.pushToast(!s.engine.state.shuffle ? 'Перемешивание включено' : 'Перемешивание выключено', 'info');
+        } else if (e.code === 'KeyR') {
+          s.engine.cycleRepeat();
+        } else if (!s.miniMode) {
+          if (e.code === 'KeyL') {
+            setDrawerTab((v) => (v === 'lyrics' ? null : 'lyrics'));
+          } else if (e.code === 'KeyE') {
+            setEqOpen((v) => !v);
+          } else if (e.code === 'KeyF' && s.engine.state.currentTrack) {
+            setFocusOpen((v) => !v);
+          }
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine, focusOpen, eqOpen, overrideTarget, sleepMenuOpen, contextMenu, cmdOpen, miniMode, pushToast]);
+  }, []);
 
   const dedupeTracks = (prev: VkTrack[], incoming: VkTrack[]): VkTrack[] => {
     const seen = new Set(prev.map((t) => t.key));
@@ -658,10 +720,12 @@ export function App() {
 
   const loadMyTracks = useCallback(async (append = false) => {
     if (append && myLoading) return;
+    const epoch = authEpochRef.current;
     setMyLoading(true);
     setMyError(null);
     const offset = append ? myOffset : 0;
     const res = await window.vkDesktop.getMyTracks(offset);
+    if (authEpochRef.current !== epoch) return;
     setMyTracks((prev) => (append ? dedupeTracks(prev, res.tracks) : res.tracks));
     setMyOffset(res.nextOffset);
     setMyHasMore(res.hasMore);
@@ -670,15 +734,19 @@ export function App() {
   }, [myOffset, myLoading]);
 
   const loadPlaylists = useCallback(async () => {
+    const epoch = authEpochRef.current;
     const res = await window.vkDesktop.getPlaylists();
+    if (authEpochRef.current !== epoch) return;
     setPlaylists(res.playlists);
   }, []);
 
   const loadRecoms = useCallback(async (append = false) => {
     if (append && recomsLoading) return;
+    const epoch = authEpochRef.current;
     setRecomsLoading(true);
     const offset = append ? recomsOffset : 0;
     const res = await window.vkDesktop.getRecommendations(offset);
+    if (authEpochRef.current !== epoch) return;
     setRecoms((prev) => (append ? dedupeTracks(prev, res.tracks) : res.tracks));
     setRecomsOffset(res.nextOffset);
     setRecomsHasMore(res.hasMore);
@@ -687,9 +755,11 @@ export function App() {
 
   const loadPopular = useCallback(async (append = false) => {
     if (append && popularLoading) return;
+    const epoch = authEpochRef.current;
     setPopularLoading(true);
     const offset = append ? popularOffset : 0;
     const res = await window.vkDesktop.getPopular(offset);
+    if (authEpochRef.current !== epoch) return;
     setPopular((prev) => (append ? dedupeTracks(prev, res.tracks) : res.tracks));
     setPopularOffset(res.nextOffset);
     setPopularHasMore(res.hasMore);
@@ -702,10 +772,12 @@ export function App() {
 
   // Load library on sign-in, clear cached account data on logout
   useEffect(() => {
+    authEpochRef.current += 1;
     if (!auth.authenticated) {
       setMyTracks([]);
       setMyOffset(0);
       setMyHasMore(false);
+      setMyLoading(false);
       setMyError(null);
       setPlaylists([]);
       setActivePlaylist(null);
@@ -715,12 +787,20 @@ export function App() {
       setRecoms([]);
       setRecomsOffset(0);
       setRecomsHasMore(false);
+      setRecomsLoading(false);
       setPopular([]);
       setPopularOffset(0);
       setPopularHasMore(false);
+      setPopularLoading(false);
+      setSearchQuery('');
+      submittedSearchQueryRef.current = '';
       setSearchResults([]);
       setSearchOffset(0);
       setSearchHasMore(false);
+      setSearchLoading(false);
+      setActiveArtist(null);
+      setArtistProfile(null);
+      setArtistStack([]);
       return;
     }
     void loadMyTracks(false);
@@ -814,31 +894,54 @@ export function App() {
       setFocusOpen(false);
       setEqOpen(false);
       setCmdOpen(false);
+      setOverrideTarget(null);
+      setInfoTrack(null);
+      setLrcTarget(null);
+      setContextMenu(null);
+      setSleepMenuOpen(false);
     } else {
       setPinned(await window.vkDesktop.isAlwaysOnTop());
     }
   }, [miniMode]);
+  keyStateRef.current.toggleMiniMode = () => void toggleMiniMode();
 
   const updateSettings = async (patch: SettingsPatch) => {
     const next = await window.vkDesktop.updateSettings(patch);
     setSettings(next);
+    return next;
   };
+
+  const updateEqualizerOptimistic = useCallback((nextEq: EqSettings) => {
+    setSettings((prev) => (prev ? { ...prev, equalizer: nextEq } : prev));
+    if (eqTimerRef.current !== null) window.clearTimeout(eqTimerRef.current);
+    eqTimerRef.current = window.setTimeout(() => {
+      eqTimerRef.current = null;
+      void window.vkDesktop.updateSettings({ equalizer: nextEq }).then(setSettings);
+    }, 180);
+  }, []);
 
   const runSearch = useCallback(
     async (query: string, append = false) => {
-      const q = query.trim();
+      if (append && searchLoading) return;
+      const q = (append ? submittedSearchQueryRef.current : query).trim();
       setPage('search');
       if (!q) return;
-      if (!append) saveSearchQuery(q);
+      if (!append) {
+        submittedSearchQueryRef.current = q;
+        saveSearchQuery(q);
+      }
+      const reqId = ++searchReqIdRef.current;
+      const epoch = authEpochRef.current;
       setSearchLoading(true);
       const offset = append ? searchOffset : 0;
       const res = await window.vkDesktop.search(q, offset);
-      setSearchResults((prev) => (append ? [...prev, ...res.tracks] : res.tracks));
+      if (searchReqIdRef.current !== reqId || authEpochRef.current !== epoch) return;
+      setSearchResults((prev) => (append ? dedupeTracks(prev, res.tracks) : res.tracks));
       setSearchOffset(res.nextOffset);
       setSearchHasMore(res.hasMore);
       setSearchLoading(false);
     },
-    [searchOffset, saveSearchQuery]
+    [searchOffset, searchLoading, saveSearchQuery]
   );
 
   const handleSearch = (e?: FormEvent, append = false) => {
@@ -960,17 +1063,23 @@ export function App() {
     setEditingPlId(null);
   }, [page, activePlaylist?.key, activeArtist?.name, activeCustomPlId]);
 
+  const isFileDrag = (e: DragEvent<HTMLDivElement>) =>
+    Array.from(e.dataTransfer?.types ?? []).includes('Files');
+
   const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
+    if (!isFileDrag(e)) return;
     e.preventDefault();
     dragDepthRef.current += 1;
     if (dragDepthRef.current === 1) setDragActive(true);
   };
   const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!isFileDrag(e)) return;
     e.preventDefault();
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
     if (dragDepthRef.current === 0) setDragActive(false);
   };
   const handleDropFiles = async (e: DragEvent<HTMLDivElement>) => {
+    if (!isFileDrag(e)) return;
     e.preventDefault();
     dragDepthRef.current = 0;
     setDragActive(false);
@@ -1017,6 +1126,10 @@ export function App() {
     if (e.button !== 0 || !window.vkDesktop.startDragging) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button, input, textarea, select, a, .tb-search')) return;
+    if (e.detail === 2) {
+      window.vkDesktop.maximize();
+      return;
+    }
     window.vkDesktop.startDragging();
   };
 
@@ -1100,15 +1213,34 @@ export function App() {
         history?: VkTrack[];
         stats?: ListeningStats;
       };
-      if (parsed.settings) await updateSettings(parsed.settings);
+      if (parsed.settings) {
+        const next = await updateSettings(parsed.settings);
+        setCssDraft(next.customCss || '');
+        setClientIdDraft(next.discordRpc.clientId || '');
+      }
       if (Array.isArray(parsed.customPlaylists)) saveCustomPlaylists(parsed.customPlaylists);
       if (Array.isArray(parsed.history)) {
         setHistory(parsed.history.slice(0, 100));
         localStorage.setItem(HISTORY_KEY, JSON.stringify(parsed.history.slice(0, 100)));
       }
-      if (parsed.stats && Array.isArray(parsed.stats.hours) && parsed.stats.hours.length === 24) {
-        setStats(parsed.stats);
-        localStorage.setItem(STATS_KEY, JSON.stringify(parsed.stats));
+      if (
+        parsed.stats &&
+        Array.isArray(parsed.stats.hours) &&
+        parsed.stats.hours.length === 24 &&
+        parsed.stats.tracks &&
+        typeof parsed.stats.tracks === 'object' &&
+        parsed.stats.artists &&
+        typeof parsed.stats.artists === 'object'
+      ) {
+        const mergedStats: ListeningStats = {
+          ...EMPTY_STATS,
+          ...parsed.stats,
+          hours: parsed.stats.hours,
+          tracks: parsed.stats.tracks,
+          artists: parsed.stats.artists,
+        };
+        setStats(mergedStats);
+        localStorage.setItem(STATS_KEY, JSON.stringify(mergedStats));
       }
       pushToast('Резервная копия восстановлена!', 'ok');
     } catch {
@@ -1251,25 +1383,38 @@ export function App() {
   const handleSeekPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (engine.state.duration <= 0) return;
     e.preventDefault();
+    seekDragCleanupRef.current?.();
     setScrubRatio(ratioFromSeekClientX(e.clientX));
 
     const onMove = (ev: globalThis.PointerEvent) => {
       setScrubRatio(ratioFromSeekClientX(ev.clientX));
     };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      seekDragCleanupRef.current = null;
+    };
     const onUp = (ev: globalThis.PointerEvent) => {
       const finalRatio = ratioFromSeekClientX(ev.clientX);
       setScrubRatio(null);
       engine.seek(finalRatio);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      cleanup();
     };
+    const onCancel = () => {
+      setScrubRatio(null);
+      cleanup();
+    };
+    seekDragCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
   };
 
   const handleSeekMouseMove = (e: MouseEvent<HTMLDivElement>) => {
     if (engine.state.duration <= 0 || !seekBarRef.current) return;
     const rect = seekBarRef.current.getBoundingClientRect();
+    if (rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     setSeekHover({ ratio, x: e.clientX - rect.left });
   };
@@ -1327,7 +1472,9 @@ export function App() {
       data-compact={settings?.compactMode ? 'true' : 'false'}
       data-reduced={settings?.reducedEffects ? 'true' : 'false'}
       onDragEnter={handleDragEnter}
-      onDragOver={(e) => e.preventDefault()}
+      onDragOver={(e) => {
+        if (isFileDrag(e)) e.preventDefault();
+      }}
       onDragLeave={handleDragLeave}
       onDrop={(e) => void handleDropFiles(e)}
     >
@@ -1356,6 +1503,7 @@ export function App() {
         className="titlebar"
         onMouseDown={handleTitlebarMouseDown}
         onDoubleClick={(e) => {
+          if (window.vkDesktop.startDragging) return;
           const target = e.target as HTMLElement | null;
           if (!target?.closest('button, input, textarea, select, a, .tb-search')) {
             window.vkDesktop.maximize();
@@ -1500,7 +1648,10 @@ export function App() {
                 title={collapsed ? item.label : undefined}
                 onClick={() => {
                   setPage(item.id);
-                  if (item.id === 'playlists') setActivePlaylist(null);
+                  if (item.id === 'playlists') {
+                    setActivePlaylist(null);
+                    setActiveCustomPlId(null);
+                  }
                   if (item.id === 'downloads') void loadDownloads();
                 }}
               >
@@ -2032,10 +2183,18 @@ export function App() {
                 </div>
                 {history.length > 0 && (
                   <div className="btn-row">
-                    <button className="btn btn-primary" onClick={() => engine.playFromList(history, 0)}>
+                    <button
+                      className="btn btn-primary"
+                      disabled={filteredHistory.length === 0}
+                      onClick={() => engine.playFromList(filteredHistory, 0)}
+                    >
                       <IconPlay size={14} /> Слушать
                     </button>
-                    <button className="btn" onClick={() => engine.playShuffled(history)}>
+                    <button
+                      className="btn"
+                      disabled={filteredHistory.length === 0}
+                      onClick={() => engine.playShuffled(filteredHistory)}
+                    >
                       <IconShuffle size={14} /> Перемешать
                     </button>
                     <button
@@ -2100,6 +2259,7 @@ export function App() {
               onStartRadio={(t) => void startTrackRadio(t)}
               onDownloadTop={(tracks) => void handleBatchDownload(tracks)}
               onOpenAlbum={(album) => {
+                setActiveCustomPlId(null);
                 setPage('playlists');
                 void openPlaylist(album, false);
               }}
@@ -2534,7 +2694,7 @@ export function App() {
                       <IconRefresh size={14} /> Проверить обновления
                     </button>
                     {updateInfo?.available && updateInfo.version && updateState !== 'downloading' && updateState !== 'installing' && (
-                      <button className="btn primary" onClick={() => void handleInstallUpdate()}>
+                      <button className="btn btn-primary" onClick={() => void handleInstallUpdate()}>
                         <IconDownload size={14} /> Обновить до v{updateInfo.version}
                       </button>
                     )}
@@ -2556,7 +2716,7 @@ export function App() {
           lyricOffsetMs={lyricOffsetMs}
           onLyricOffsetChange={handleLyricOffsetChange}
           onCopyLyrics={handleCopyLyrics}
-          onEditLyrics={() => engine.state.currentTrack && setLrcModalOpen(true)}
+          onEditLyrics={() => engine.state.currentTrack && setLrcTarget(engine.state.currentTrack)}
           queue={engine.state.queue}
           currentIndex={engine.state.currentIndex}
           onSeek={engine.seek}
@@ -2694,9 +2854,9 @@ export function App() {
             className={`speed-pill ${engine.state.loopA !== null ? 'active' : ''}`}
             title="Повтор отрезка A–B (1 клик = старт A, 2 клик = конец B, 3 = сброс)"
             onClick={() => {
-              engine.toggleAbLoop();
-              if (engine.state.loopA === null) pushToast('Точка A установлена', 'info');
-              else if (engine.state.loopB === null) pushToast('Точка B установлена — петля активна', 'ok');
+              const phase = engine.toggleAbLoop();
+              if (phase === 'setA') pushToast('Точка A установлена', 'info');
+              else if (phase === 'setB') pushToast('Точка B установлена — петля активна', 'ok');
               else pushToast('Петля A–B сброшена', 'info');
             }}
           >
@@ -2838,7 +2998,7 @@ export function App() {
         lyricOffsetMs={lyricOffsetMs}
         onLyricOffsetChange={handleLyricOffsetChange}
         onCopyLyrics={handleCopyLyrics}
-        onEditLyrics={() => engine.state.currentTrack && setLrcModalOpen(true)}
+        onEditLyrics={() => engine.state.currentTrack && setLrcTarget(engine.state.currentTrack)}
         visualizerEnabled={visualizerEnabled}
         visualizerMode={visualizerMode}
         onCycleVisualizerMode={handleCycleVisualizerMode}
@@ -2865,7 +3025,14 @@ export function App() {
         onClose={() => setCmdOpen(false)}
         themes={themes}
         tracks={allQuickTracks}
-        onNavigate={setPage}
+        onNavigate={(nextPage) => {
+          setPage(nextPage);
+          if (nextPage === 'playlists') {
+            setActivePlaylist(null);
+            setActiveCustomPlId(null);
+          }
+          if (nextPage === 'downloads') void loadDownloads();
+        }}
         onPlayTrack={(track) => engine.playFromList([track], 0)}
         onSelectTheme={(id) => void updateSettings({ activeTheme: id })}
         onApplyEqPreset={(id) => {
@@ -2890,10 +3057,10 @@ export function App() {
         eq={currentEq}
         playbackRate={engine.state.playbackRate}
         preservesPitch={engine.state.preservesPitch}
-        onChange={(nextEq) => void updateSettings({ equalizer: nextEq })}
+        onChange={updateEqualizerOptimistic}
         onApplyVibe={(rate, pitchLocked, eqPatch) => {
           engine.applyVibe(rate, pitchLocked);
-          if (eqPatch) void updateSettings({ equalizer: { ...currentEq, ...eqPatch } });
+          if (eqPatch) updateEqualizerOptimistic({ ...currentEq, ...eqPatch });
         }}
         onSetPreservesPitch={engine.setPreservesPitch}
         onClose={() => setEqOpen(false)}
@@ -2917,39 +3084,45 @@ export function App() {
       />
 
       <CustomLyricsModal
-        open={lrcModalOpen}
-        track={engine.state.currentTrack}
+        open={Boolean(lrcTarget)}
+        track={lrcTarget}
         initialText={
-          engine.state.currentTrack
-            ? getCustomLyrics(engine.state.currentTrack.key) ??
-              (lyrics && lyrics.timestamps.length >= 2
-                ? lyrics.timestamps
-                    .map((t) => {
-                      const m = Math.floor(t.begin / 60000);
-                      const s = Math.floor((t.begin % 60000) / 1000);
-                      const cs = Math.floor((t.begin % 1000) / 10);
-                      return `[${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}] ${t.line}`;
-                    })
-                    .join('\n')
-                : lyrics?.lines?.join('\n') || '')
+          lrcTarget
+            ? getCustomLyrics(lrcTarget.key) ??
+              (lrcTarget.key === engine.state.currentTrack?.key
+                ? lyrics && lyrics.timestamps.length >= 2
+                  ? lyrics.timestamps
+                      .map((t) => {
+                        const m = Math.floor(t.begin / 60000);
+                        const s = Math.floor((t.begin % 60000) / 1000);
+                        const cs = Math.floor((t.begin % 1000) / 10);
+                        return `[${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}] ${t.line}`;
+                      })
+                      .join('\n')
+                  : lyrics?.lines?.join('\n') || ''
+                : '')
             : ''
         }
-        hasCustom={Boolean(engine.state.currentTrack && getCustomLyrics(engine.state.currentTrack.key))}
+        hasCustom={Boolean(lrcTarget && getCustomLyrics(lrcTarget.key))}
         onSave={(raw) => {
-          const tr = engine.state.currentTrack;
+          const tr = lrcTarget;
           if (!tr) return;
           saveCustomLyrics(tr.key, raw);
-          setLyrics(parseCustomLrcText(raw));
+          if (tr.key === engine.state.currentTrack?.key) {
+            setLyrics(parseCustomLrcText(raw));
+          }
           pushToast('Свой текст сохранён', 'ok');
         }}
         onReset={() => {
-          const tr = engine.state.currentTrack;
+          const tr = lrcTarget;
           if (!tr) return;
           deleteCustomLyrics(tr.key);
-          loadLyricsForTrack(tr);
+          if (tr.key === engine.state.currentTrack?.key) {
+            loadLyricsForTrack(tr);
+          }
           pushToast('Исходный текст восстановлен', 'info');
         }}
-        onClose={() => setLrcModalOpen(false)}
+        onClose={() => setLrcTarget(null)}
       />
     </div>
   );

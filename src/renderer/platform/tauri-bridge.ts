@@ -28,10 +28,12 @@ function makeEventSub<T>(eventName: string, cb: (payload: T) => void): () => voi
   let unlisten: (() => void) | null = null;
   void listen<T>(eventName, (ev) => {
     if (active) cb(ev.payload);
-  }).then((fn) => {
-    if (active) unlisten = fn;
-    else fn();
-  });
+  })
+    .then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    })
+    .catch(() => {});
   return () => {
     active = false;
     if (unlisten) {
@@ -57,23 +59,22 @@ export async function initPlatformBridge(): Promise<void> {
   }
 
   const proxyImageUrl = (url: string): string => {
-    if (!url || !proxyBaseUrl || !/^https:\/\//i.test(url)) return url;
+    if (!url || !proxyBaseUrl || !/^https?:\/\//i.test(url)) return url;
     if (url.startsWith(proxyBaseUrl)) return url;
     try {
-      const host = new URL(url).hostname.toLowerCase();
-      const allowed = [
-        'vkuseraudio.net',
-        'vkuseraudio.com',
-        'userapi.com',
-        'vk-cdn.net',
-        'vk.me',
-        'avatars.yandex.net',
-        'music-avatars.music.yandex.net',
-        'raw.githubusercontent.com',
-        'github.com',
-        'objects.githubusercontent.com',
-      ];
-      if (!allowed.some((s) => host === s || host.endsWith(`.${s}`))) {
+      const host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+      if (
+        !host ||
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '::1' ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        /^10\./.test(host) ||
+        /^192\.168\./.test(host) ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+        /^169\.254\./.test(host)
+      ) {
         return url;
       }
       return `${proxyBaseUrl}/proxy/cover.bin?url=${encodeURIComponent(url)}`;
@@ -119,7 +120,8 @@ export async function initPlatformBridge(): Promise<void> {
         .then((fn) => {
           if (active) unlisten = fn;
           else fn();
-        });
+        })
+        .catch(() => {});
       return () => {
         active = false;
         if (unlisten) {
@@ -202,9 +204,13 @@ export async function initPlatformBridge(): Promise<void> {
 
     getAppVersion: () => getVersion().catch(() => '1.0.0'),
     checkAppUpdate: async (): Promise<AppUpdateInfo> => {
-      const currentVersion = await getVersion().catch(() => '1.0.0');
+      const currentVersion = await getVersion().catch(() => '1.0.1');
       try {
         const update = await check();
+        if (pendingUpdate && pendingUpdate !== update) {
+          await pendingUpdate.close().catch(() => {});
+          pendingUpdate = null;
+        }
         if (update) {
           pendingUpdate = update;
           return {
@@ -218,7 +224,10 @@ export async function initPlatformBridge(): Promise<void> {
         pendingUpdate = null;
         return { available: false, currentVersion };
       } catch (err) {
-        pendingUpdate = null;
+        if (pendingUpdate) {
+          await pendingUpdate.close().catch(() => {});
+          pendingUpdate = null;
+        }
         return {
           available: false,
           currentVersion,
@@ -252,6 +261,10 @@ export async function initPlatformBridge(): Promise<void> {
         await relaunch();
         return { ok: true };
       } catch (err) {
+        if (pendingUpdate) {
+          await pendingUpdate.close().catch(() => {});
+          pendingUpdate = null;
+        }
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     },

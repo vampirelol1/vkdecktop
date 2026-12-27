@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -35,7 +36,7 @@ struct SavedNormalState {
 
 pub struct WindowStateManager {
     file_path: PathBuf,
-    is_mini: Mutex<bool>,
+    is_mini: AtomicBool,
     normal_state: Mutex<Option<SavedNormalState>>,
 }
 
@@ -43,13 +44,13 @@ impl WindowStateManager {
     pub fn new(app_data_dir: &Path) -> Self {
         Self {
             file_path: app_data_dir.join("vkx-window-state.json"),
-            is_mini: Mutex::new(false),
+            is_mini: AtomicBool::new(false),
             normal_state: Mutex::new(None),
         }
     }
 
     pub fn is_mini_mode(&self) -> bool {
-        self.is_mini.lock().map(|g| *g).unwrap_or(false)
+        self.is_mini.load(Ordering::SeqCst)
     }
 
     pub fn load(&self) -> PersistedWindowState {
@@ -78,10 +79,13 @@ impl WindowStateManager {
                     mons.iter().any(|m| {
                         let p = m.position();
                         let s = m.size();
+                        let sf = m.scale_factor();
+                        let pw = (state.width as f64 * sf).round() as i32;
+                        let ph = (state.height as f64 * sf).round() as i32;
                         x < p.x + s.width as i32 - 80
-                            && x + state.width as i32 > p.x + 80
+                            && x + pw > p.x + 80
                             && y < p.y + s.height as i32 - 60
-                            && y + state.height as i32 > p.y + 40
+                            && y + ph > p.y + 40
                     })
                 })
                 .unwrap_or(false);
@@ -100,7 +104,10 @@ impl WindowStateManager {
     }
 
     pub fn save_from_window(&self, win: &WebviewWindow) {
-        if self.is_mini_mode() {
+        if self.is_mini_mode()
+            || win.is_minimized().unwrap_or(false)
+            || !win.is_visible().unwrap_or(true)
+        {
             return;
         }
         let maximized = win.is_maximized().unwrap_or(false);
@@ -135,16 +142,27 @@ impl WindowStateManager {
     }
 
     pub fn set_mini_mode(&self, win: &WebviewWindow, enabled: bool) -> bool {
-        let mut mini = self.is_mini.lock().unwrap_or_else(|e| e.into_inner());
-        if *mini == enabled {
-            return *mini;
+        let prev = self.is_mini.swap(enabled, Ordering::SeqCst);
+        if prev == enabled {
+            return enabled;
         }
-        *mini = enabled;
         if enabled {
             let maximized = win.is_maximized().unwrap_or(false);
             let always_on_top = win.is_always_on_top().unwrap_or(false);
-            let pos = win.outer_position().unwrap_or(PhysicalPosition::new(100, 100));
-            let size = win.inner_size().unwrap_or(PhysicalSize::new(1320, 840));
+            let (pos, size) = if maximized {
+                let saved_disk = self.load();
+                let scale = win.scale_factor().unwrap_or(1.0);
+                let px = saved_disk.x.unwrap_or(100);
+                let py = saved_disk.y.unwrap_or(100);
+                let pw = ((saved_disk.width as f64) * scale).round() as u32;
+                let ph = ((saved_disk.height as f64) * scale).round() as u32;
+                (PhysicalPosition::new(px, py), PhysicalSize::new(pw, ph))
+            } else {
+                (
+                    win.outer_position().unwrap_or(PhysicalPosition::new(100, 100)),
+                    win.inner_size().unwrap_or(PhysicalSize::new(1320, 840)),
+                )
+            };
             if let Ok(mut g) = self.normal_state.lock() {
                 *g = Some(SavedNormalState {
                     pos,
@@ -177,6 +195,6 @@ impl WindowStateManager {
                 let _ = win.center();
             }
         }
-        *mini
+        enabled
     }
 }

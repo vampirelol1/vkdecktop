@@ -104,6 +104,7 @@ export function FocusNowPlaying({
   const seekBarRef = useRef<HTMLDivElement | null>(null);
   const autoScrollPausedRef = useRef(false);
   const pauseTimerRef = useRef<number | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
 
   const isSynced = Boolean(lyrics && lyrics.timestamps.length >= 2);
   const currentMs = currentTime * 1000;
@@ -117,8 +118,19 @@ export function FocusNowPlaying({
   }, [open, rightTab, activeLine]);
 
   useEffect(() => {
+    autoScrollPausedRef.current = false;
+    setShowJumpBtn(false);
+    if (pauseTimerRef.current !== null) {
+      window.clearTimeout(pauseTimerRef.current);
+      pauseTimerRef.current = null;
+    }
+  }, [track?.key]);
+
+  useEffect(() => {
     return () => {
       if (pauseTimerRef.current !== null) window.clearTimeout(pauseTimerRef.current);
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
     };
   }, []);
 
@@ -160,22 +172,35 @@ export function FocusNowPlaying({
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (duration <= 0) return;
     e.preventDefault();
+    dragCleanupRef.current?.();
     setScrubRatio(ratioFromClientX(e.clientX));
     const onMove = (ev: globalThis.PointerEvent) => setScrubRatio(ratioFromClientX(ev.clientX));
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      dragCleanupRef.current = null;
+    };
     const onUp = (ev: globalThis.PointerEvent) => {
       const finalRatio = ratioFromClientX(ev.clientX);
       setScrubRatio(null);
       onSeek(finalRatio);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      cleanup();
     };
+    const onCancel = () => {
+      setScrubRatio(null);
+      cleanup();
+    };
+    dragCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
   };
 
   const handleMouseMove = (e: MouseEvent<HTMLDivElement>) => {
     if (duration <= 0 || !seekBarRef.current) return;
     const rect = seekBarRef.current.getBoundingClientRect();
+    if (rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     setHoverInfo({ ratio, x: e.clientX - rect.left });
   };

@@ -1,8 +1,8 @@
 [package]
 name = "vk-x-desktop"
 version = "1.0.1"
-description = "VK X Desktop — нативный клиент VK Музыки с FckCensor VK"
-authors = ["VK X Desktop"]
+description = "Vexa — нативный клиент VK Музыки с FckCensor VK"
+authors = ["Vexa"]
 edition = "2021"
 
 [build-dependencies]

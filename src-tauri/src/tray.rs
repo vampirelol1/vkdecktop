@@ -86,6 +86,12 @@ impl TrayManager {
                 }
                 "quit" => {
                     quit_flag.store(true, Ordering::SeqCst);
+                    if let Some(state) = app.try_state::<crate::AppState>() {
+                        if let Some(w) = app.get_webview_window("main") {
+                            state.window_state.save_from_window(&w);
+                        }
+                        state.discord.shutdown();
+                    }
                     app.exit(0);
                 }
                 _ => {}
@@ -125,9 +131,19 @@ impl TrayManager {
             Some(t) => format!("{} — {}", t.artist, t.title).chars().take(120).collect(),
             None => "Vexa".to_string(),
         };
-        let label: String = match track {
-            Some(t) => format!("{} — {}", t.artist, t.title).chars().take(60).collect(),
-            None => "Ничего не играет".to_string(),
+        let label: String = {
+            let raw: String = match track {
+                Some(t) => format!("{} — {}", t.artist, t.title).chars().take(60).collect(),
+                None => "Ничего не играет".to_string(),
+            };
+            #[cfg(windows)]
+            {
+                raw.replace('&', "&&")
+            }
+            #[cfg(not(windows))]
+            {
+                raw
+            }
         };
         let toggle_label = if track.map(|t| t.is_playing).unwrap_or(false) {
             "Пауза"

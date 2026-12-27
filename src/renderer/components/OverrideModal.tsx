@@ -16,6 +16,7 @@ export function OverrideModal({ track, onClose, onSaved }: Props) {
 
   useEffect(() => {
     if (!track) return;
+    let cancelled = false;
     setTitle(track.title);
     setArtist(track.artist);
     setCoverUrl(track.coverUrl);
@@ -23,6 +24,7 @@ export function OverrideModal({ track, onClose, onSaved }: Props) {
     setHasExisting(false);
 
     void window.vkDesktop.fckListOverrides().then((list) => {
+      if (cancelled) return;
       const existing = list.find((o) => o.key === track.key);
       if (existing) {
         setHasExisting(true);
@@ -32,6 +34,9 @@ export function OverrideModal({ track, onClose, onSaved }: Props) {
         if (existing.audioUrl) setAudioUrl(existing.audioUrl);
       }
     });
+    return () => {
+      cancelled = true;
+    };
   }, [track]);
 
   if (!track) return null;

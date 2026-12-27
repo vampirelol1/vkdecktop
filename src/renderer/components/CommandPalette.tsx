@@ -48,11 +48,11 @@ export function CommandPalette({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setQuery('');
-      setActiveIdx(0);
-      setTimeout(() => inputRef.current?.focus(), 20);
-    }
+    if (!open) return;
+    setQuery('');
+    setActiveIdx(0);
+    const t = window.setTimeout(() => inputRef.current?.focus(), 20);
+    return () => window.clearTimeout(t);
   }, [open]);
 
   const allItems = useMemo<CommandItem[]>(() => {
@@ -127,6 +127,12 @@ export function CommandPalette({
     setActiveIdx(0);
   }, [query]);
 
+  useEffect(() => {
+    if (!open) return;
+    const el = document.querySelector('.cmd-item.active');
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeIdx, filtered.length]);
+
   if (!open) return null;
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -135,9 +141,11 @@ export function CommandPalette({
       onClose();
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
+      if (filtered.length === 0) return;
       setActiveIdx((i) => Math.min(filtered.length - 1, i + 1));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
+      if (filtered.length === 0) return;
       setActiveIdx((i) => Math.max(0, i - 1));
     } else if (e.key === 'Enter' && filtered[activeIdx]) {
       e.preventDefault();

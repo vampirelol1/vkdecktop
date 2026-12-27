@@ -37,11 +37,42 @@ fn now_ms() -> u64 {
 fn sanitize_filename(name: &str) -> String {
     let cleaned = SANITIZE_RE.replace_all(name, "_");
     let collapsed = MULTI_SPACE_RE.replace_all(&cleaned, " ");
-    let trimmed = collapsed.trim();
+    let limited: String = collapsed.trim().chars().take(120).collect();
+    let trimmed = limited.trim().trim_end_matches([' ', '.']);
     if trimmed.is_empty() {
-        "track".to_string()
+        return "track".to_string();
+    }
+    let upper = trimmed.to_uppercase();
+    let base_check = upper.split('.').next().unwrap_or(&upper);
+    let is_reserved = matches!(
+        base_check,
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        format!("_{trimmed}")
     } else {
-        trimmed.chars().take(120).collect()
+        trimmed.to_string()
     }
 }
 
@@ -86,8 +117,7 @@ fn parse_hex_iv(raw: &str) -> [u8; 16] {
 
 fn sequence_to_iv(seq: u64) -> [u8; 16] {
     let mut iv = [0u8; 16];
-    let b = (seq as u32).to_be_bytes();
-    iv[12..16].copy_from_slice(&b);
+    iv[8..16].copy_from_slice(&seq.to_be_bytes());
     iv
 }
 
@@ -186,34 +216,44 @@ pub fn demux_mpeg_ts_to_elementary_audio(ts_buf: &[u8]) -> (Vec<u8>, &'static st
         }
         let payload = &ts_buf[payload_offset..pos + 188];
 
-        if pusi && payload.len() >= 9 && payload[0] == 0x00 && payload[1] == 0x00 && payload[2] == 0x01 {
-            let stream_id = payload[3];
-            if (0xc0..=0xdf).contains(&stream_id) {
-                if active_audio_pid.is_none() {
-                    active_audio_pid = Some(pid);
-                }
-                if active_audio_pid == Some(pid) {
-                    let pes_hdr_len = payload[8] as usize;
-                    let data_start = 9 + pes_hdr_len;
-                    if data_start <= payload.len() {
-                        pes_pending = false;
-                        pes_header_buf.clear();
-                        audio_out.extend_from_slice(&payload[data_start..]);
-                    } else {
-                        pes_pending = true;
-                        pes_header_buf.clear();
-                        pes_header_buf.extend_from_slice(payload);
+        if pusi {
+            if payload.len() >= 9 {
+                if payload[0] == 0x00 && payload[1] == 0x00 && payload[2] == 0x01 {
+                    let stream_id = payload[3];
+                    if (0xc0..=0xdf).contains(&stream_id) {
+                        if active_audio_pid.is_none() {
+                            active_audio_pid = Some(pid);
+                        }
+                        if active_audio_pid == Some(pid) {
+                            let pes_hdr_len = payload[8] as usize;
+                            let data_start = 9 + pes_hdr_len;
+                            if data_start <= payload.len() {
+                                pes_pending = false;
+                                pes_header_buf.clear();
+                                audio_out.extend_from_slice(&payload[data_start..]);
+                            } else {
+                                pes_pending = true;
+                                pes_header_buf.clear();
+                                pes_header_buf.extend_from_slice(payload);
+                            }
+                            pos += 188;
+                            continue;
+                        }
+                    } else if active_audio_pid == Some(pid) {
+                        pos += 188;
+                        continue;
                     }
-                    pos += 188;
-                    continue;
                 }
-            } else if active_audio_pid == Some(pid) {
+            } else if active_audio_pid.is_none() || active_audio_pid == Some(pid) {
+                pes_pending = true;
+                pes_header_buf.clear();
+                pes_header_buf.extend_from_slice(payload);
                 pos += 188;
                 continue;
             }
         }
 
-        if active_audio_pid != Some(pid) {
+        if active_audio_pid.is_some() && active_audio_pid != Some(pid) {
             pos += 188;
             continue;
         }
@@ -221,13 +261,30 @@ pub fn demux_mpeg_ts_to_elementary_audio(ts_buf: &[u8]) -> (Vec<u8>, &'static st
         if pes_pending {
             pes_header_buf.extend_from_slice(payload);
             if pes_header_buf.len() >= 9 {
-                let data_start = 9 + (pes_header_buf[8] as usize);
-                if data_start <= pes_header_buf.len() {
+                if pes_header_buf[0] == 0x00
+                    && pes_header_buf[1] == 0x00
+                    && pes_header_buf[2] == 0x01
+                    && (0xc0..=0xdf).contains(&pes_header_buf[3])
+                {
+                    if active_audio_pid.is_none() {
+                        active_audio_pid = Some(pid);
+                    }
+                    let data_start = 9 + (pes_header_buf[8] as usize);
+                    if data_start <= pes_header_buf.len() {
+                        pes_pending = false;
+                        audio_out.extend_from_slice(&pes_header_buf[data_start..]);
+                        pes_header_buf.clear();
+                    }
+                } else {
                     pes_pending = false;
-                    audio_out.extend_from_slice(&pes_header_buf[data_start..]);
                     pes_header_buf.clear();
                 }
             }
+            pos += 188;
+            continue;
+        }
+
+        if active_audio_pid != Some(pid) {
             pos += 188;
             continue;
         }
@@ -373,23 +430,44 @@ fn resolve_collision_safe_base(dir: &Path, safe_name: &str, track: &VkTrack) -> 
             continue;
         }
         let meta_path = PathBuf::from(format!("{}.json", candidate.to_string_lossy()));
-        if meta_path.exists() {
-            let differs = fs::read_to_string(&meta_path)
+        let differs = if meta_path.exists() {
+            fs::read_to_string(&meta_path)
                 .ok()
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
                 .and_then(|v| v.get("key").and_then(|k| k.as_str()).map(|s| s != track.key))
-                .unwrap_or(true);
-            if differs {
-                let suffix = if track.audio_id != 0 {
-                    track.audio_id.to_string()
-                } else {
-                    now_ms().to_string()
-                };
-                return dir.join(format!("{safe_name}_{suffix}"));
-            }
+                .unwrap_or(true)
+        } else {
+            true
+        };
+        if differs {
+            let suffix = if track.audio_id != 0 {
+                track.audio_id.to_string()
+            } else {
+                now_ms().to_string()
+            };
+            return dir.join(format!("{safe_name}_{suffix}"));
         }
     }
     base
+}
+
+fn cleanup_other_ext_for_same_key(base_path: &Path, keep_path: &Path, track_key: &str) {
+    for ext in AUDIO_EXTS {
+        let candidate = PathBuf::from(format!("{}.{ext}", base_path.to_string_lossy()));
+        if candidate == keep_path || !candidate.exists() {
+            continue;
+        }
+        let meta_path = PathBuf::from(format!("{}.json", candidate.to_string_lossy()));
+        let is_same_key = fs::read_to_string(&meta_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("key").and_then(|k| k.as_str()).map(|s| s == track_key))
+            .unwrap_or(false);
+        if is_same_key {
+            let _ = fs::remove_file(&candidate);
+            let _ = fs::remove_file(&meta_path);
+        }
+    }
 }
 
 pub async fn download_track_to_disk(
@@ -397,7 +475,9 @@ pub async fn download_track_to_disk(
     resolved_url: &str,
     custom_dir: &str,
 ) -> DownloadResult {
-    if resolved_url.starts_with("http://127.0.0.1:") {
+    if resolved_url.starts_with("http://127.0.0.1:")
+        || (!resolved_url.starts_with("http://") && !resolved_url.starts_with("https://"))
+    {
         return DownloadResult {
             ok: false,
             file_path: None,
@@ -445,6 +525,8 @@ pub async fn download_track_to_disk(
             }
         }
     };
+
+    cleanup_other_ext_for_same_key(&base_path, &saved_path, &track.key);
 
     let meta_path = format!("{}.json", saved_path.to_string_lossy());
     let meta = json!({
@@ -568,7 +650,7 @@ where
         ));
     }
 
-    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    rows.sort_by_key(|a| std::cmp::Reverse(a.0));
     rows.into_iter().map(|(_, t)| t).collect()
 }
 
@@ -611,7 +693,15 @@ pub fn import_local_audio_files(file_paths: &[String], custom_dir: &str) -> Impo
             continue;
         }
         if dest.exists() {
-            dest = dir.join(format!("{stem}_{}.{ext}", now_ms()));
+            let mut idx = 1u32;
+            loop {
+                let candidate = dir.join(format!("{stem}_{idx}.{ext}"));
+                if !candidate.exists() {
+                    dest = candidate;
+                    break;
+                }
+                idx += 1;
+            }
         }
         if fs::copy(src, &dest).is_err() {
             continue;
@@ -696,5 +786,17 @@ mod tests {
     #[test]
     fn demux_self_test_passes() {
         assert!(run_demux_self_test());
+    }
+
+    #[test]
+    fn sanitize_and_iv_work() {
+        assert_eq!(sanitize_filename("CON"), "_CON");
+        assert_eq!(sanitize_filename("nul.mp3"), "_nul.mp3");
+        assert_eq!(sanitize_filename("Track Name...  "), "Track Name");
+        let iv = sequence_to_iv(0x0102_0304_0506_0708);
+        assert_eq!(
+            iv,
+            [0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
+        );
     }
 }

@@ -114,7 +114,7 @@ export function parseCustomLrcText(raw: string): VkLyricsResult {
     if (!trimmed || /^\[(?:ar|ti|al|by|offset|re|ve|length):/i.test(trimmed)) continue;
     const marks = [...trimmed.matchAll(timeCap)];
     const clean = trimmed.replace(timeCap, '').replace(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g, '').trim();
-    plainLines.push(clean);
+    if (clean) plainLines.push(clean);
     if (marks.length === 0) continue;
     for (const m of marks) {
       const frac = m[3] || '';
@@ -128,8 +128,13 @@ export function parseCustomLrcText(raw: string): VkLyricsResult {
   const timestamps: SyncedLyricLine[] = [];
   for (let i = 0; i < timed.length; i++) {
     if (!timed[i].line) continue;
-    const next = timed[i + 1];
-    const end = next && next.begin > timed[i].begin ? next.begin : timed[i].begin + 4000;
+    let end = timed[i].begin + 4000;
+    for (let j = i + 1; j < timed.length; j++) {
+      if (timed[j].begin > timed[i].begin) {
+        end = timed[j].begin;
+        break;
+      }
+    }
     timestamps.push({ begin: timed[i].begin, end, line: timed[i].line });
   }
 

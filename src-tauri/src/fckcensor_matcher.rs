@@ -148,16 +148,16 @@ impl FckCensorMatcher {
                             idx.by_key.insert(
                                 key.to_string(),
                                 RemoteEntryPatch {
-                                    title: patch.get("title").and_then(|v| v.as_str()).map(String::from),
-                                    artist: patch.get("artist").and_then(|v| v.as_str()).map(String::from),
-                                    url: patch.get("url").and_then(|v| v.as_str()).map(String::from),
-                                    cover: patch.get("cover").and_then(|v| v.as_str()).map(String::from),
+                                    title: patch.get("title").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from),
+                                    artist: patch.get("artist").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from),
+                                    url: patch.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from),
+                                    cover: patch.get("cover").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from),
                                     covers: patch.get("covers").and_then(|v| v.as_array()).map(|a| {
                                         a.iter()
-                                            .filter_map(|x| x.as_str().map(String::from))
+                                            .filter_map(|x| x.as_str().filter(|s| !s.is_empty()).map(String::from))
                                             .collect()
                                     }),
-                                    ly: patch.get("ly").and_then(|v| v.as_str()).map(String::from),
+                                    ly: patch.get("ly").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from),
                                 },
                             );
                         }
@@ -167,16 +167,16 @@ impl FckCensorMatcher {
                         idx.by_key.insert(
                             key.to_string(),
                             RemoteEntryPatch {
-                                title: obj.get("title").and_then(|v| v.as_str()).map(String::from),
-                                artist: obj.get("artist").and_then(|v| v.as_str()).map(String::from),
-                                url: obj.get("url").and_then(|v| v.as_str()).map(String::from),
-                                cover: obj.get("cover").and_then(|v| v.as_str()).map(String::from),
+                                title: obj.get("title").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from),
+                                artist: obj.get("artist").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from),
+                                url: obj.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from),
+                                cover: obj.get("cover").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from),
                                 covers: obj.get("covers").and_then(|v| v.as_array()).map(|a| {
                                     a.iter()
-                                        .filter_map(|x| x.as_str().map(String::from))
+                                        .filter_map(|x| x.as_str().filter(|s| !s.is_empty()).map(String::from))
                                         .collect()
                                 }),
-                                ly: obj.get("ly").and_then(|v| v.as_str()).map(String::from),
+                                ly: obj.get("ly").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from),
                             },
                         );
                     }
@@ -213,9 +213,9 @@ impl FckCensorMatcher {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string(),
-                    display_title: obj.get("T").and_then(|v| v.as_str()).map(String::from),
-                    cv: obj.get("cv").and_then(|v| v.as_str()).map(String::from),
-                    ly: obj.get("ly").and_then(|v| v.as_str()).map(String::from),
+                    display_title: obj.get("T").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from),
+                    cv: obj.get("cv").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from),
+                    ly: obj.get("ly").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from),
                 };
                 idx.by_title.entry(entry.t.clone()).or_default().push(entry_idx);
                 for artist in a {
@@ -235,24 +235,49 @@ impl FckCensorMatcher {
             return None;
         }
         if duration <= 0.0 {
-            return Some(candidates[0]);
+            return candidates
+                .iter()
+                .copied()
+                .find(|c| !c.u.is_empty())
+                .or(Some(candidates[0]));
         }
         let mut best: Option<&NameEntry> = None;
         let mut best_diff = f64::INFINITY;
+        let mut best_playable = false;
         for &c in candidates {
+            let playable = !c.u.is_empty();
             if c.d <= 0.0 {
-                if best.is_none() {
+                if best.is_none() || (playable && !best_playable && best_diff == f64::INFINITY) {
                     best = Some(c);
+                    best_playable = playable;
                 }
                 continue;
             }
             let diff = (c.d - duration).abs();
-            if diff <= 15.0 && diff < best_diff {
-                best_diff = diff;
-                best = Some(c);
+            if diff <= 15.0 {
+                let is_better = match (playable, best_playable) {
+                    (true, false) => true,
+                    (false, true) => false,
+                    _ => diff < best_diff,
+                };
+                if is_better {
+                    best_diff = diff;
+                    best = Some(c);
+                    best_playable = playable;
+                }
             }
         }
-        best.or_else(|| if candidates[0].d <= 0.0 { Some(candidates[0]) } else { None })
+        best.or_else(|| {
+            if candidates[0].d <= 0.0 {
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|c| !c.u.is_empty() && c.d <= 0.0)
+                    .or(Some(candidates[0]))
+            } else {
+                None
+            }
+        })
     }
 
     fn find_best_name_match<'a>(idx: &'a MatcherIndex, track: &VkTrack) -> Option<&'a NameEntry> {
@@ -320,91 +345,130 @@ impl FckCensorMatcher {
         };
 
         // 1. Manual user overrides always take highest priority
-        if let Some(manual) = idx.by_manual.get(&track.key) {
+        let manual_opt = idx.by_manual.get(&track.key);
+        if let Some(manual) = manual_opt {
+            if let Some(ref u) = manual.audio_url {
+                if !u.is_empty() {
+                    if let Some(ref t) = manual.title {
+                        if !t.is_empty() {
+                            track.title = t.clone();
+                        }
+                    }
+                    if let Some(ref a) = manual.artist {
+                        if !a.is_empty() {
+                            track.artist = a.clone();
+                        }
+                    }
+                    if let Some(ref c) = manual.cover_url {
+                        if !c.is_empty() {
+                            track.cover_url = c.clone();
+                        }
+                    }
+                    track.url = resolve_media_url(u);
+                    track.is_replaced = true;
+                    track.is_restricted = false;
+                    return track;
+                }
+            }
+        }
+
+        if settings.enabled {
+            // 2. Exact VK key replacement
+            if let Some(exact) = idx.by_key.get(&track.key) {
+                let cover = exact
+                    .cover
+                    .clone()
+                    .or_else(|| exact.covers.as_ref().and_then(|c| c.first().cloned()));
+                if !settings.lite {
+                    if let Some(ref t) = exact.title {
+                        if !t.is_empty() {
+                            track.title = t.clone();
+                        }
+                    }
+                    if let Some(ref a) = exact.artist {
+                        if !a.is_empty() {
+                            track.artist = a.clone();
+                        }
+                    }
+                    if let Some(ref c) = cover {
+                        if !c.is_empty() {
+                            track.cover_url = c.clone();
+                        }
+                    }
+                }
+                if let Some(ref u) = exact.url {
+                    if !u.is_empty() {
+                        track.url = u.clone();
+                        track.is_restricted = false;
+                    }
+                }
+                if let Some(ref ly) = exact.ly {
+                    if !ly.is_empty() {
+                        track.lyrics_url = Some(ly.clone());
+                    }
+                }
+                track.is_replaced = exact.url.as_ref().map(|s| !s.is_empty()).unwrap_or(false)
+                    || (!settings.lite
+                        && (exact.title.as_ref().map(|s| !s.is_empty()).unwrap_or(false)
+                            || exact.artist.as_ref().map(|s| !s.is_empty()).unwrap_or(false)
+                            || cover.as_ref().map(|s| !s.is_empty()).unwrap_or(false)));
+            } else if settings.name_match {
+                // 3. Name + artist (+ masked ***) match from FckCensor database
+                if let Some(hit) = Self::find_best_name_match(&idx, &track) {
+                    let has_audio = !hit.u.is_empty();
+                    let mut title_changed = false;
+                    if !settings.lite {
+                        if let Some(ref dt) = hit.display_title {
+                            if !dt.is_empty() {
+                                if dt != &track.title {
+                                    title_changed = true;
+                                }
+                                track.title = dt.clone();
+                            }
+                        }
+                        if let Some(ref cv) = hit.cv {
+                            if !cv.is_empty() {
+                                track.cover_url = cv.clone();
+                            }
+                        }
+                    }
+                    if has_audio {
+                        track.url = hit.u.clone();
+                        track.is_restricted = false;
+                    }
+                    if let Some(ref ly) = hit.ly {
+                        if !ly.is_empty() {
+                            track.lyrics_url = Some(ly.clone());
+                        }
+                    }
+                    track.is_replaced = has_audio || (!settings.lite && title_changed);
+                }
+            }
+        }
+
+        // Apply metadata-only manual override fields on top of DB audio match
+        if let Some(manual) = manual_opt {
+            let mut touched = false;
             if let Some(ref t) = manual.title {
                 if !t.is_empty() {
                     track.title = t.clone();
+                    touched = true;
                 }
             }
             if let Some(ref a) = manual.artist {
                 if !a.is_empty() {
                     track.artist = a.clone();
+                    touched = true;
                 }
             }
             if let Some(ref c) = manual.cover_url {
                 if !c.is_empty() {
                     track.cover_url = c.clone();
+                    touched = true;
                 }
             }
-            if let Some(ref u) = manual.audio_url {
-                if !u.is_empty() {
-                    track.url = resolve_media_url(u);
-                }
-            }
-            track.is_replaced = true;
-            track.is_restricted = false;
-            return track;
-        }
-
-        if !settings.enabled {
-            return track;
-        }
-
-        // 2. Exact VK key replacement
-        if let Some(exact) = idx.by_key.get(&track.key) {
-            let cover = exact
-                .cover
-                .clone()
-                .or_else(|| exact.covers.as_ref().and_then(|c| c.first().cloned()));
-            if !settings.lite {
-                if let Some(ref t) = exact.title {
-                    track.title = t.clone();
-                }
-                if let Some(ref a) = exact.artist {
-                    track.artist = a.clone();
-                }
-                if let Some(ref c) = cover {
-                    track.cover_url = c.clone();
-                }
-            }
-            if let Some(ref u) = exact.url {
-                track.url = u.clone();
-                track.is_restricted = false;
-            }
-            if let Some(ref ly) = exact.ly {
-                track.lyrics_url = Some(ly.clone());
-            }
-            track.is_replaced = exact.url.is_some()
-                || (!settings.lite
-                    && (exact.title.is_some() || exact.artist.is_some() || cover.is_some()));
-            return track;
-        }
-
-        // 3. Name + artist (+ masked ***) match from FckCensor database
-        if settings.name_match {
-            if let Some(hit) = Self::find_best_name_match(&idx, &track) {
-                let has_audio = !hit.u.is_empty();
-                let mut title_changed = false;
-                if !settings.lite {
-                    if let Some(ref dt) = hit.display_title {
-                        if dt != &track.title {
-                            title_changed = true;
-                        }
-                        track.title = dt.clone();
-                    }
-                    if let Some(ref cv) = hit.cv {
-                        track.cover_url = cv.clone();
-                    }
-                }
-                if has_audio {
-                    track.url = hit.u.clone();
-                    track.is_restricted = false;
-                }
-                if let Some(ref ly) = hit.ly {
-                    track.lyrics_url = Some(ly.clone());
-                }
-                track.is_replaced = has_audio || (!settings.lite && title_changed);
-                return track;
+            if touched {
+                track.is_replaced = true;
             }
         }
 
@@ -531,11 +595,7 @@ pub fn run_self_test() -> bool {
         &cfg,
         |u| format!("http://127.0.0.1/local/{}", u.len()),
     );
-    if !r3.is_replaced || r3.title != "Ручная замена" || !r3.url.starts_with("http://127.0.0.1/local/") {
-        return false;
-    }
-
-    true
+    r3.is_replaced && r3.title == "Ручная замена" && r3.url.starts_with("http://127.0.0.1/local/")
 }
 
 #[cfg(test)]
@@ -545,5 +605,32 @@ mod tests {
     #[test]
     fn matcher_self_test_passes() {
         assert!(run_self_test());
+    }
+
+    #[test]
+    fn pick_by_duration_prefers_playable_over_title_only() {
+        let title_only = NameEntry {
+            t: "song".into(),
+            a: vec!["artist".into()],
+            d: 180.0,
+            u: String::new(),
+            display_title: Some("Song".into()),
+            cv: None,
+            ly: None,
+        };
+        let playable = NameEntry {
+            t: "song".into(),
+            a: vec!["artist".into()],
+            d: 180.0,
+            u: "https://cdn.example.com/song.mp3".into(),
+            display_title: Some("Song".into()),
+            cv: None,
+            ly: None,
+        };
+        let cands = vec![&title_only, &playable];
+        let picked_tie = FckCensorMatcher::pick_by_duration(&cands, 180.0).unwrap();
+        assert_eq!(picked_tie.u, "https://cdn.example.com/song.mp3");
+        let picked_zero = FckCensorMatcher::pick_by_duration(&cands, 0.0).unwrap();
+        assert_eq!(picked_zero.u, "https://cdn.example.com/song.mp3");
     }
 }

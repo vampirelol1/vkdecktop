@@ -28,11 +28,11 @@ const LYRICS_MAX_BYTES: usize = 300 * 1024;
 
 static TAG_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\[[a-z]{2,10}:[^\]]*\]$").unwrap());
 static OFFSET_TAG: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^\[offset:\s*([+-]?\d+)\s*\]$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)^\[offset:\s*([+-]?[0-9]+)\s*\]$").unwrap());
 static LINE_TIME_CAP: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]").unwrap());
+    LazyLock::new(|| Regex::new(r"\[([0-9]{1,3}):([0-9]{2})(?:[.:]([0-9]{1,3}))?\]").unwrap());
 static WORD_TIME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>").unwrap());
+    LazyLock::new(|| Regex::new(r"<[0-9]{1,3}:[0-9]{2}(?:[.:][0-9]{1,3})?>").unwrap());
 static CLEAN_TITLE_PAREN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\([^)]*(?:feat|ft|prod|remix|edit|explicit|clean|bonus|version|remaster)[^)]*\)")
         .unwrap()
@@ -45,8 +45,8 @@ static CLEAN_TITLE_TAIL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\s+(?:feat|ft|featuring)\.?\s+.+$").unwrap());
 static ARTIST_SPLIT_LYR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\s*(?:,|&|feat\.?|ft\.?|×|\sx\s)\s*").unwrap());
-static KEY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?\d{1,20}_\d{1,20}$").unwrap());
-static YANDEX_ID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{1,18}$").unwrap());
+static KEY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?[0-9]{1,20}_[0-9]{1,20}$").unwrap());
+static YANDEX_ID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9]{1,18}$").unwrap());
 static TTML_BODY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<body\b[^>]*>(.*?)</body>").unwrap());
 static TTML_DIV: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<div\b[^>]*>(.*?)</div>").unwrap());
 static TTML_P: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<p\b([^>]*)>(.*?)</p>").unwrap());
@@ -54,7 +54,10 @@ static TTML_BEGIN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\bbegin\s*=\s*["']([^"']+)["']"#).unwrap());
 static TTML_END: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\bend\s*=\s*["']([^"']+)["']"#).unwrap());
+static XML_BR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>").unwrap());
 static XML_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
+static NUM_ENTITY_DEC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&#([0-9]+);").unwrap());
+static NUM_ENTITY_HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)&#x([0-9a-f]+);").unwrap());
 static MULTI_WS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 static ISRC_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^[A-Z0-9]{12}$").unwrap());
 
@@ -158,11 +161,12 @@ fn clean_lyric_line(raw: &str) -> String {
 }
 
 fn frac_to_ms(frac: &str) -> u64 {
-    match frac.len() {
+    let digits: String = frac.chars().filter(|c| c.is_ascii_digit()).take(3).collect();
+    match digits.len() {
         0 => 0,
-        1 => frac.parse::<u64>().unwrap_or(0) * 100,
-        2 => frac.parse::<u64>().unwrap_or(0) * 10,
-        _ => frac[..3].parse::<u64>().unwrap_or(0),
+        1 => digits.parse::<u64>().unwrap_or(0) * 100,
+        2 => digits.parse::<u64>().unwrap_or(0) * 10,
+        _ => digits.parse::<u64>().unwrap_or(0),
     }
 }
 
@@ -264,11 +268,26 @@ fn normalize_synced(list: &mut [SyncedLyricLine]) {
 }
 
 fn decode_xml_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&apos;", "'")
+    let dec = NUM_ENTITY_DEC.replace_all(s, |caps: &regex::Captures| {
+        caps[1]
+            .parse::<u32>()
+            .ok()
+            .and_then(char::from_u32)
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| caps[0].to_string())
+    });
+    let hex = NUM_ENTITY_HEX.replace_all(&dec, |caps: &regex::Captures| {
+        u32::from_str_radix(&caps[1], 16)
+            .ok()
+            .and_then(char::from_u32)
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| caps[0].to_string())
+    });
+    hex.replace("&apos;", "'")
         .replace("&quot;", "\"")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 fn parse_ttml_time(raw: &str) -> Option<u64> {
@@ -327,7 +346,8 @@ pub fn parse_ttml_to_synced(xml: &str) -> (Vec<String>, Vec<SyncedLyricLine>) {
             }
         }
         for p in paras {
-            let text = clean_lyric_line(&decode_xml_entities(&XML_TAG.replace_all(&p[2], "")));
+            let with_spaces = XML_BR.replace_all(&p[2], " ");
+            let text = clean_lyric_line(&decode_xml_entities(&XML_TAG.replace_all(&with_spaces, "")));
             if !text.is_empty() {
                 lines.push(text);
                 if lines.len() >= MAX_LINES {
@@ -345,7 +365,8 @@ pub fn parse_ttml_to_synced(xml: &str) -> (Vec<String>, Vec<SyncedLyricLine>) {
         let attrs = &p[1];
         let begin = TTML_BEGIN.captures(attrs).and_then(|c| parse_ttml_time(&c[1]));
         let end = TTML_END.captures(attrs).and_then(|c| parse_ttml_time(&c[1]));
-        let line = clean_lyric_line(&decode_xml_entities(&XML_TAG.replace_all(&p[2], "")));
+        let with_spaces = XML_BR.replace_all(&p[2], " ");
+        let line = clean_lyric_line(&decode_xml_entities(&XML_TAG.replace_all(&with_spaces, "")));
         if let Some(b) = begin {
             if !line.is_empty() {
                 raw_ts.push((b, end, line));
@@ -377,6 +398,7 @@ pub fn parse_ttml_to_synced(xml: &str) -> (Vec<String>, Vec<SyncedLyricLine>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn match_track_meta(
     item_title: &str,
     item_artist: &str,
@@ -389,6 +411,9 @@ fn match_track_meta(
 ) -> Option<f64> {
     let r_title = norm_title(item_title);
     if r_title.is_empty() {
+        return None;
+    }
+    if pattern.is_none() && want_title.is_empty() {
         return None;
     }
     let title_ok = match pattern {
@@ -657,7 +682,9 @@ fn compile_native_entries(json: &Value) -> Vec<Value> {
                         if !KEY_RE.is_match(&key) {
                             continue;
                         }
-                        if let Some(url) = safe_https_url(&template.replace("%%", &urlencoding::encode(&file))) {
+                        if let Some(url) =
+                            safe_https_url(&with_scheme(template).replace("%%", &urlencoding::encode(&file)))
+                        {
                             map.entry(key).or_insert_with(|| json!({ "url": url }));
                         }
                     }
@@ -734,15 +761,16 @@ fn build_name_entries(candidates: &[Value], names: &Map<String, Value>) -> (Vec<
         let id = c.get("id").and_then(|v| v.as_str()).unwrap_or("");
         let n = names.get(id);
         let mut titles = Vec::new();
-        for t_raw in [
+        for s in [
             c.get("title").and_then(|v| v.as_str()),
             n.and_then(|nv| nv.get("t").and_then(|v| v.as_str())),
-        ] {
-            if let Some(s) = t_raw {
-                let nt = norm_title(s);
-                if !nt.is_empty() && !titles.contains(&nt) {
-                    titles.push(nt);
-                }
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let nt = norm_title(s);
+            if !nt.is_empty() && !titles.contains(&nt) {
+                titles.push(nt);
             }
         }
         let mut artists = Vec::new();
@@ -779,7 +807,11 @@ fn build_name_entries(candidates: &[Value], names: &Map<String, Value>) -> (Vec<
         let display_title = c
             .get("title")
             .and_then(|v| v.as_str())
-            .or_else(|| n.and_then(|nv| nv.get("t").and_then(|v| v.as_str())))
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                n.and_then(|nv| nv.get("t").and_then(|v| v.as_str()))
+                    .filter(|s| !s.is_empty())
+            })
             .unwrap_or("");
         let title_only = c.get("titleOnly").and_then(|v| v.as_bool()).unwrap_or(false);
         let u = if title_only {
@@ -791,7 +823,7 @@ fn build_name_entries(candidates: &[Value], names: &Map<String, Value>) -> (Vec<
             c.get("cover").and_then(|v| v.as_str()),
             n.and_then(|nv| nv.get("c").and_then(|v| v.as_str())),
         );
-        let ly = c.get("ly").and_then(|v| v.as_str());
+        let ly = c.get("ly").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
 
         for t in titles {
             let mut e = Map::new();
@@ -799,9 +831,13 @@ fn build_name_entries(candidates: &[Value], names: &Map<String, Value>) -> (Vec<
             e.insert("a".into(), json!(artists));
             e.insert("d".into(), json!(d));
             e.insert("u".into(), Value::String(u.to_string()));
-            e.insert("T".into(), Value::String(display_title.to_string()));
+            if !display_title.is_empty() {
+                e.insert("T".into(), Value::String(display_title.to_string()));
+            }
             if let Some(ref c_url) = cv {
-                e.insert("cv".into(), Value::String(c_url.clone()));
+                if !c_url.is_empty() {
+                    e.insert("cv".into(), Value::String(c_url.clone()));
+                }
             }
             if let Some(l) = ly {
                 e.insert("ly".into(), Value::String(l.to_string()));
@@ -812,6 +848,8 @@ fn build_name_entries(candidates: &[Value], names: &Map<String, Value>) -> (Vec<
     (entries, unresolved)
 }
 
+type StateChangeCallback = Arc<dyn Fn(FckCensorState) + Send + Sync>;
+
 pub struct FckCensorRuntime {
     storage_path: PathBuf,
     storage: RwLock<Value>,
@@ -819,7 +857,8 @@ pub struct FckCensorRuntime {
     client: reqwest::Client,
     version: String,
     refresh_lock: Mutex<()>,
-    on_state_change: RwLock<Option<Arc<dyn Fn(FckCensorState) + Send + Sync>>>,
+    save_lock: std::sync::Mutex<()>,
+    on_state_change: RwLock<Option<StateChangeCallback>>,
 }
 
 impl FckCensorRuntime {
@@ -856,6 +895,7 @@ impl FckCensorRuntime {
             client,
             version,
             refresh_lock: Mutex::new(()),
+            save_lock: std::sync::Mutex::new(()),
             on_state_change: RwLock::new(None),
         }
     }
@@ -876,12 +916,26 @@ impl FckCensorRuntime {
         }
     }
 
-    fn save_storage(&self, val: &Value) {
+    fn save_storage(&self, _hint: &Value) {
+        let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let latest = match self.storage.read() {
+            Ok(g) => g.clone(),
+            Err(_) => return,
+        };
         if let Some(parent) = self.storage_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        if let Ok(s) = serde_json::to_string(val) {
-            let _ = fs::write(&self.storage_path, s);
+        let Ok(s) = serde_json::to_string(&latest) else {
+            return;
+        };
+        let tmp_path = self.storage_path.with_extension("json.tmp");
+        if fs::write(&tmp_path, s).is_err() {
+            return;
+        }
+        if fs::rename(&tmp_path, &self.storage_path).is_err() {
+            // Fallback for Windows when target exists and rename fails
+            let _ = fs::remove_file(&self.storage_path);
+            let _ = fs::rename(&tmp_path, &self.storage_path);
         }
     }
 
@@ -915,15 +969,24 @@ impl FckCensorRuntime {
     }
 
     pub fn save_manual_override(&self, entry: ManualOverride) -> Vec<ManualOverride> {
-        let mut list = self.list_manual_overrides();
-        list.retain(|o| o.key != entry.key);
-        list.insert(0, entry);
-        let next_snap = {
+        let (list, next_snap) = {
             let mut guard = self.storage.write().unwrap_or_else(|e| e.into_inner());
+            let mut list: Vec<ManualOverride> = guard
+                .get(MANUAL_OVERRIDES_KEY)
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| serde_json::from_value::<ManualOverride>(x.clone()).ok())
+                        .filter(|o| !o.key.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            list.retain(|o| o.key != entry.key);
+            list.insert(0, entry);
             if let Some(obj) = guard.as_object_mut() {
                 obj.insert(MANUAL_OVERRIDES_KEY.into(), json!(list));
             }
-            guard.clone()
+            (list, guard.clone())
         };
         self.save_storage(&next_snap);
         self.matcher.rebuild_index(&next_snap);
@@ -932,14 +995,23 @@ impl FckCensorRuntime {
     }
 
     pub fn delete_manual_override(&self, key: &str) -> Vec<ManualOverride> {
-        let mut list = self.list_manual_overrides();
-        list.retain(|o| o.key != key);
-        let next_snap = {
+        let (list, next_snap) = {
             let mut guard = self.storage.write().unwrap_or_else(|e| e.into_inner());
+            let mut list: Vec<ManualOverride> = guard
+                .get(MANUAL_OVERRIDES_KEY)
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| serde_json::from_value::<ManualOverride>(x.clone()).ok())
+                        .filter(|o| !o.key.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            list.retain(|o| o.key != key);
             if let Some(obj) = guard.as_object_mut() {
                 obj.insert(MANUAL_OVERRIDES_KEY.into(), json!(list));
             }
-            guard.clone()
+            (list, guard.clone())
         };
         self.save_storage(&next_snap);
         self.matcher.rebuild_index(&next_snap);
@@ -1234,6 +1306,24 @@ impl FckCensorRuntime {
             let mut combined = extras;
             combined.append(&mut built);
             obj.insert("remote_names".into(), json!(combined));
+
+            // Keep remote_entries consistent across kind switches and extra.json failures
+            let mut merged_entries = Vec::new();
+            let kind = obj
+                .get("remote_meta")
+                .and_then(|m| m.get("kind"))
+                .and_then(|k| k.as_str())
+                .unwrap_or("");
+            if kind == "native" {
+                if let Some(own) = obj.get("native_entries").and_then(|v| v.as_array()) {
+                    merged_entries.extend(own.iter().cloned());
+                }
+            }
+            if let Some(ext_e) = obj.get("extra_entries").and_then(|v| v.as_array()) {
+                merged_entries.extend(ext_e.iter().cloned());
+            }
+            obj.insert("remote_entries".into(), json!(merged_entries));
+
             let ym = obj.entry("yandex_meta").or_insert_with(|| json!({}));
             if let Some(ymo) = ym.as_object_mut() {
                 ymo.insert("total".into(), json!(candidates.len()));
@@ -1663,11 +1753,9 @@ impl FckCensorRuntime {
         );
 
         // Prefer synced results
-        for cand in [&r_lrclib, &r_lrc_red] {
-            if let Some(res) = cand {
-                if res.timestamps.len() >= 2 {
-                    return res.clone();
-                }
+        for res in [&r_lrclib, &r_lrc_red].into_iter().flatten() {
+            if res.timestamps.len() >= 2 {
+                return res.clone();
             }
         }
         if let Some(res) = r_lrclib.or(r_lrc_red) {
@@ -1717,11 +1805,21 @@ mod tests {
 
     #[test]
     fn ttml_parser_works() {
-        let xml = r#"<tt><body><div><p begin="00:00:02.000" end="00:00:05.000">Hello</p><p begin="00:00:05.000">World</p></div></body></tt>"#;
+        let xml = r#"<tt><body><div><p begin="00:00:02.000" end="00:00:05.000">Hello<br/>World</p><p begin="00:00:05.000">It&#39;s &amp;lt;ok&amp;gt; &#x27;fine&#x27;</p></div></body></tt>"#;
         let (lines, ts) = parse_ttml_to_synced(xml);
-        assert_eq!(lines, vec!["Hello", "World"]);
+        assert_eq!(lines, vec!["Hello World", "It's &lt;ok&gt; 'fine'"]);
         assert_eq!(ts.len(), 2);
         assert_eq!(ts[0].begin, 2000);
         assert_eq!(ts[0].end, 5000);
+    }
+
+    #[test]
+    fn frac_to_ms_unicode_safe() {
+        assert_eq!(frac_to_ms("١٢"), 0);
+        assert_eq!(frac_to_ms("5"), 500);
+        assert_eq!(frac_to_ms("25"), 250);
+        assert_eq!(frac_to_ms("1234"), 123);
+        let (_, ts) = parse_lrc_to_synced("[00:01.١٢]Line A\n[00:03.50]Line B");
+        assert_eq!(ts.len(), 0);
     }
 }

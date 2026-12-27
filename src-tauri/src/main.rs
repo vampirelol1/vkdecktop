@@ -80,9 +80,11 @@ fn window_maximize(app: AppHandle) {
 fn window_close(app: AppHandle, state: State<'_, AppState>) {
     if let Some(w) = app.get_webview_window("main") {
         if state.settings.get().minimize_to_tray && !state.is_quitting.load(Ordering::SeqCst) {
+            state.window_state.save_from_window(&w);
             let _ = w.hide();
         } else {
             state.is_quitting.store(true, Ordering::SeqCst);
+            state.window_state.save_from_window(&w);
             state.discord.shutdown();
             app.exit(0);
         }
@@ -604,17 +606,7 @@ fn main() {
         attach_parent_console();
     }
 
-    let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
-    let proxy = rt.block_on(MediaProxy::start()).expect("failed to start media proxy");
-    let _rt_guard = rt.enter();
-
-    let mut builder = tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build());
-
+    let mut builder = tauri::Builder::default();
     if !is_smoke_test {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
@@ -625,9 +617,16 @@ fn main() {
         }));
     }
 
-    let proxy_clone = proxy.clone();
     builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(move |app| {
+            let proxy = tauri::async_runtime::block_on(MediaProxy::start())
+                .expect("failed to start media proxy");
+            let proxy_clone = proxy.clone();
             let handle = app.handle().clone();
             let app_data_dir = app
                 .path()

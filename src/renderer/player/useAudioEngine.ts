@@ -61,7 +61,7 @@ export interface AudioEngineState {
 }
 
 export function useAudioEngine(
-  initialVolume: number,
+  initialVolume: number | undefined,
   eq: EqSettings,
   onVolumePersist: (v: number) => void,
   onTrackStarted?: (track: VkTrack) => void,
@@ -107,7 +107,11 @@ export function useAudioEngine(
     const s = initialSessionRef.current;
     return s ? (s.queue[s.currentIndex]?.duration ?? 0) : 0;
   });
-  const [volume, setVolumeState] = useState(initialVolume);
+  const [volume, setVolumeState] = useState(
+    typeof initialVolume === 'number' && Number.isFinite(initialVolume)
+      ? Math.max(0, Math.min(1, initialVolume))
+      : 0.85
+  );
   const [muted, setMuted] = useState(false);
   const [shuffle, setShuffle] = useState(() => initialSessionRef.current?.shuffle ?? false);
   const [repeat, setRepeat] = useState<RepeatMode>(() => initialSessionRef.current?.repeat ?? 'off');
@@ -154,10 +158,18 @@ export function useAudioEngine(
         localStorage.removeItem(SESSION_KEY);
         return;
       }
+      const cur = Math.max(0, Math.min(q.length - 1, indexRef.current));
+      const start = q.length > 80 ? Math.max(0, Math.min(q.length - 80, cur - 20)) : 0;
+      const sliced = q.slice(start, start + 80);
+      const savedTime =
+        timeOverride ??
+        (pendingResumeTimeRef.current !== null
+          ? pendingResumeTimeRef.current
+          : audioRef.current?.currentTime || 0);
       const payload: SavedSession = {
-        queue: q.slice(0, 80),
-        currentIndex: Math.max(0, Math.min(79, indexRef.current)),
-        currentTime: timeOverride ?? (audioRef.current?.currentTime || 0),
+        queue: sliced,
+        currentIndex: cur - start,
+        currentTime: Number.isFinite(savedTime) ? savedTime : 0,
         shuffle: shuffleRef.current,
         repeat: repeatRef.current,
         playbackRate: playbackRateRef.current,
@@ -246,9 +258,13 @@ export function useAudioEngine(
     return () => clearInterval(timer);
   }, [isPlaying]);
 
-  // Hydrate initialVolume from persisted settings only once
+  // Hydrate initialVolume from persisted settings only once after it actually arrives
   useEffect(() => {
-    if (!volumeHydratedRef.current && Number.isFinite(initialVolume)) {
+    if (
+      !volumeHydratedRef.current &&
+      typeof initialVolume === 'number' &&
+      Number.isFinite(initialVolume)
+    ) {
       volumeHydratedRef.current = true;
       const clamped = Math.max(0, Math.min(1, initialVolume));
       setVolumeState(clamped);
@@ -363,13 +379,21 @@ export function useAudioEngine(
         return;
       }
 
+      const safeDur =
+        Number.isFinite(dur) && dur > 0
+          ? dur
+          : Number.isFinite(track.duration) && track.duration > 0
+            ? track.duration
+            : 0;
+      const safeTime = Number.isFinite(time) && time >= 0 ? time : 0;
+
       window.vkDesktop.reportTrackState({
         id: track.key,
         title: track.title,
         artist: track.artist,
         coverUrl: track.coverUrl,
-        duration: dur || track.duration,
-        currentTime: time,
+        duration: safeDur,
+        currentTime: safeTime,
         isPlaying: playing,
         isReplaced: track.isReplaced,
         updatedAt: now,
@@ -384,7 +408,7 @@ export function useAudioEngine(
             artwork: track.coverUrl ? [{ src: track.coverUrl, sizes: '300x300', type: 'image/jpeg' }] : [],
           });
           navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
-          updateMediaSessionPosition(time, dur || track.duration);
+          updateMediaSessionPosition(safeTime, safeDur);
         } catch { /* ignore */ }
       }
     },
@@ -404,6 +428,8 @@ export function useAudioEngine(
         setLoopB(null);
         loopARef.current = null;
         loopBRef.current = null;
+      } else {
+        retriedReqRef.current = reqId;
       }
       hlsNetRetriesRef.current = 0;
 
@@ -422,6 +448,9 @@ export function useAudioEngine(
       }
 
       destroyHls();
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
       setError(null);
       setIsLoading(true);
       setCurrentIndex(index);
@@ -435,27 +464,29 @@ export function useAudioEngine(
       let enriched = track;
       let isHlsHint = false;
 
-      if (!track.localPath) {
-        const resolved = await window.vkDesktop.resolveAudio(track, forceRefresh);
-        if (playRequestIdRef.current !== reqId) return;
-        if (!resolved.ok || !resolved.url) {
-          setIsLoading(false);
-          setIsPlaying(false);
-          setError(resolved.error || 'Трек недоступен');
-          return;
+      const resolved = await window.vkDesktop.resolveAudio(track, forceRefresh);
+      if (playRequestIdRef.current !== reqId) return;
+      if (!resolved.ok || !resolved.url) {
+        if (fadeGainRef.current && audioCtxRef.current) {
+          fadeGainRef.current.gain.cancelScheduledValues(audioCtxRef.current.currentTime);
+          fadeGainRef.current.gain.setValueAtTime(1.0, audioCtxRef.current.currentTime);
         }
-        src = resolved.url;
-        isHlsHint = Boolean(resolved.isHls);
-        enriched = {
-          ...track,
-          url: resolved.url,
-          title: resolved.title || track.title,
-          artist: resolved.artist || track.artist,
-          coverUrl: resolved.coverUrl || track.coverUrl,
-          lyricsUrl: resolved.lyricsUrl || track.lyricsUrl,
-          isReplaced: Boolean(resolved.isReplaced || track.isReplaced),
-        };
+        setIsLoading(false);
+        setIsPlaying(false);
+        setError(resolved.error || 'Трек недоступен');
+        return;
       }
+      src = resolved.url;
+      isHlsHint = Boolean(resolved.isHls);
+      enriched = {
+        ...track,
+        url: resolved.url,
+        title: resolved.title || track.title,
+        artist: resolved.artist || track.artist,
+        coverUrl: resolved.coverUrl || track.coverUrl,
+        lyricsUrl: resolved.lyricsUrl || track.lyricsUrl,
+        isReplaced: Boolean(resolved.isReplaced || track.isReplaced),
+      };
 
       if (playRequestIdRef.current !== reqId) return;
 
@@ -521,6 +552,7 @@ export function useAudioEngine(
               if (retryFreshOnce()) return;
               setError('Ошибка HLS-потока');
             }
+            destroyHls();
             setIsPlaying(false);
             setIsLoading(false);
           });
@@ -544,6 +576,8 @@ export function useAudioEngine(
       } catch (err) {
         if (playRequestIdRef.current !== reqId) return;
         if (retryFreshOnce()) return;
+        audio.removeAttribute('src');
+        audio.load();
         setIsLoading(false);
         setIsPlaying(false);
         setError(err instanceof Error ? err.message : 'Не удалось воспроизвести трек');
@@ -644,18 +678,22 @@ export function useAudioEngine(
             nextIdx = 0;
           } else if (onQueueEndRef.current && trackRef.current) {
             const lastTrack = trackRef.current;
-            void onQueueEndRef.current(lastTrack).then((more) => {
-              if (!more || more.length === 0) return;
-              const existingKeys = new Set(queueRef.current.map((t) => t.key));
-              const fresh = more.filter((t) => !existingKeys.has(t.key));
-              if (fresh.length === 0) return;
-              const startIdx = queueRef.current.length;
-              const merged = [...queueRef.current, ...fresh];
-              setQueue(merged);
-              queueRef.current = merged;
-              indexRef.current = startIdx;
-              void loadAndPlay(fresh[0], startIdx);
-            });
+            const reqId = playRequestIdRef.current;
+            void onQueueEndRef.current(lastTrack)
+              .then((more) => {
+                if (playRequestIdRef.current !== reqId) return;
+                if (!more || more.length === 0) return;
+                const existingKeys = new Set(queueRef.current.map((t) => t.key));
+                const fresh = more.filter((t) => !existingKeys.has(t.key));
+                if (fresh.length === 0) return;
+                const startIdx = queueRef.current.length;
+                const merged = [...queueRef.current, ...fresh];
+                setQueue(merged);
+                queueRef.current = merged;
+                indexRef.current = startIdx;
+                void loadAndPlay(fresh[0], startIdx);
+              })
+              .catch(() => {});
             return;
           } else {
             return;
@@ -710,6 +748,7 @@ export function useAudioEngine(
 
   const setVolume = useCallback(
     (vol: number) => {
+      volumeHydratedRef.current = true;
       const clamped = Math.max(0, Math.min(1, vol));
       setVolumeState(clamped);
       if (clamped > 0 && muted) setMuted(false);
@@ -755,7 +794,7 @@ export function useAudioEngine(
     setPlaybackRate(rate);
   }, [setPreservesPitch, setPlaybackRate]);
 
-  const toggleAbLoop = useCallback(() => {
+  const toggleAbLoop = useCallback((): 'setA' | 'setB' | 'cleared' => {
     const audio = audioRef.current;
     const now = audio && Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
     if (loopARef.current === null) {
@@ -763,22 +802,25 @@ export function useAudioEngine(
       loopARef.current = now;
       setLoopB(null);
       loopBRef.current = null;
-    } else if (loopBRef.current === null) {
+      return 'setA';
+    }
+    if (loopBRef.current === null) {
       if (now > loopARef.current + 0.5) {
         setLoopB(now);
         loopBRef.current = now;
-      } else {
-        setLoopA(null);
-        setLoopB(null);
-        loopARef.current = null;
-        loopBRef.current = null;
+        return 'setB';
       }
-    } else {
       setLoopA(null);
       setLoopB(null);
       loopARef.current = null;
       loopBRef.current = null;
+      return 'cleared';
     }
+    setLoopA(null);
+    setLoopB(null);
+    loopARef.current = null;
+    loopBRef.current = null;
+    return 'cleared';
   }, []);
 
   const clearAbLoop = useCallback(() => {
@@ -821,40 +863,70 @@ export function useAudioEngine(
   }, []);
 
   const removeFromQueue = useCallback((idx: number) => {
-    setQueue((prev) => {
-      if (idx < 0 || idx >= prev.length) return prev;
-      const next = prev.filter((_, i) => i !== idx);
-      queueRef.current = next;
-      if (idx < indexRef.current) {
-        const nextIdx = indexRef.current - 1;
-        setCurrentIndex(nextIdx);
-        indexRef.current = nextIdx;
-      } else if (idx === indexRef.current) {
-        const nextIdx = next.length === 0 ? -1 : Math.min(idx, next.length - 1);
-        setCurrentIndex(nextIdx);
-        indexRef.current = nextIdx;
+    const prev = queueRef.current;
+    if (idx < 0 || idx >= prev.length) return;
+    const cur = indexRef.current;
+    const next = prev.filter((_, i) => i !== idx);
+    queueRef.current = next;
+    setQueue(next);
+
+    if (idx < cur) {
+      const nextIdx = cur - 1;
+      indexRef.current = nextIdx;
+      setCurrentIndex(nextIdx);
+    } else if (idx === cur) {
+      const nextIdx = next.length === 0 ? -1 : Math.min(idx, next.length - 1);
+      indexRef.current = nextIdx;
+      setCurrentIndex(nextIdx);
+      const wasPlaying = audioRef.current ? !audioRef.current.paused : false;
+      if (next.length === 0) {
+        playRequestIdRef.current += 1;
+        destroyHls();
+        if (audioRef.current) {
+          audioRef.current.pause();
+          audioRef.current.removeAttribute('src');
+          audioRef.current.load();
+        }
+        setCurrentTrack(null);
+        trackRef.current = null;
+        setIsPlaying(false);
+        setCurrentTime(0);
+        setDuration(0);
+        reportToMain(null, false, 0, 0, true);
+      } else if (wasPlaying) {
+        void loadAndPlay(next[nextIdx], nextIdx);
+      } else {
+        playRequestIdRef.current += 1;
+        destroyHls();
+        if (audioRef.current) {
+          audioRef.current.pause();
+          audioRef.current.removeAttribute('src');
+          audioRef.current.load();
+        }
+        setCurrentTrack(next[nextIdx]);
+        trackRef.current = next[nextIdx];
+        setCurrentTime(0);
+        setDuration(next[nextIdx].duration || 0);
+        reportToMain(next[nextIdx], false, 0, next[nextIdx].duration || 0, true);
       }
-      return next;
-    });
-  }, []);
+    }
+  }, [destroyHls, loadAndPlay, reportToMain]);
 
   const moveQueueItem = useCallback((from: number, to: number) => {
-    setQueue((prev) => {
-      if (from === to || from < 0 || to < 0 || from >= prev.length || to >= prev.length) return prev;
-      const next = [...prev];
-      const [item] = next.splice(from, 1);
-      next.splice(to, 0, item);
-      queueRef.current = next;
+    const prev = queueRef.current;
+    if (from === to || from < 0 || to < 0 || from >= prev.length || to >= prev.length) return;
+    const next = [...prev];
+    const [item] = next.splice(from, 1);
+    next.splice(to, 0, item);
+    queueRef.current = next;
 
-      let cur = indexRef.current;
-      if (cur === from) cur = to;
-      else if (from < cur && to >= cur) cur -= 1;
-      else if (from > cur && to <= cur) cur += 1;
-      setCurrentIndex(cur);
-      indexRef.current = cur;
-
-      return next;
-    });
+    let cur = indexRef.current;
+    if (cur === from) cur = to;
+    else if (from < cur && to >= cur) cur -= 1;
+    else if (from > cur && to <= cur) cur += 1;
+    indexRef.current = cur;
+    setQueue(next);
+    setCurrentIndex(cur);
   }, []);
 
   const clearQueue = useCallback(() => {
@@ -933,7 +1005,7 @@ export function useAudioEngine(
     const onCanPlay = () => setIsLoading(false);
     const onEnded = () => playNext(true);
     const onError = () => {
-      if (!audio.src || !trackRef.current) return;
+      if (hlsRef.current || !audio.src || !trackRef.current) return;
       const active = trackRef.current;
       const reqId = playRequestIdRef.current;
       if (active && !active.localPath && retriedReqRef.current !== reqId) {
@@ -941,6 +1013,8 @@ export function useAudioEngine(
         void loadAndPlay(active, indexRef.current, true);
         return;
       }
+      audio.removeAttribute('src');
+      audio.load();
       setIsLoading(false);
       setIsPlaying(false);
       setError('Не удалось воспроизвести трек (возможно, ссылка устарела)');
@@ -964,6 +1038,19 @@ export function useAudioEngine(
       audio.removeEventListener('canplay', onCanPlay);
       audio.removeEventListener('ended', onEnded);
       audio.removeEventListener('error', onError);
+      if (audioCtxRef.current) {
+        void audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
+      analyserRef.current = null;
+      filtersRef.current = [];
+      preampRef.current = null;
+      bassBoostRef.current = null;
+      dryGainRef.current = null;
+      wetGainRef.current = null;
+      fadeGainRef.current = null;
+      convolverRef.current = null;
+      impulseBuffersRef.current = {};
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -986,8 +1073,12 @@ export function useAudioEngine(
   useEffect(() => {
     if (!('mediaSession' in navigator)) return;
     try {
-      navigator.mediaSession.setActionHandler('play', () => togglePlayPause());
-      navigator.mediaSession.setActionHandler('pause', () => togglePlayPause());
+      navigator.mediaSession.setActionHandler('play', () => {
+        if (!audioRef.current || audioRef.current.paused) togglePlayPause();
+      });
+      navigator.mediaSession.setActionHandler('pause', () => {
+        audioRef.current?.pause();
+      });
       navigator.mediaSession.setActionHandler('nexttrack', () => playNext(false));
       navigator.mediaSession.setActionHandler('previoustrack', () => playPrev());
       navigator.mediaSession.setActionHandler('seekto', (details) => {

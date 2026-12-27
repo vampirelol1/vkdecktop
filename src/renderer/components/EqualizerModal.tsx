@@ -83,10 +83,14 @@ export function EqualizerModal({
           </div>
           <div className="eq-presets">
             {VIBES.map((v) => {
+              const surroundMatches =
+                v.id === 'normal'
+                  ? !eq.enabled || surround === 'off'
+                  : eq.enabled && surround === v.surround;
               const active =
                 Math.abs(playbackRate - v.rate) < 0.02 &&
                 preservesPitch === v.pitchLocked &&
-                surround === v.surround;
+                surroundMatches;
               return (
                 <button
                   key={v.id}

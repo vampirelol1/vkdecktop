@@ -110,6 +110,8 @@ pub fn extract_token_from_input(raw: &str) -> String {
         .to_string()
 }
 
+type AuthChangeCallback = Arc<dyn Fn(AuthState) + Send + Sync>;
+
 pub struct VkApiClient {
     auth_path: PathBuf,
     api_domain: RwLock<String>,
@@ -119,7 +121,7 @@ pub struct VkApiClient {
     matcher: Arc<FckCensorMatcher>,
     fck_runtime: Arc<FckCensorRuntime>,
     proxy: MediaProxy,
-    on_auth_change: RwLock<Option<Arc<dyn Fn(AuthState) + Send + Sync>>>,
+    on_auth_change: RwLock<Option<AuthChangeCallback>>,
 }
 
 impl VkApiClient {
@@ -425,6 +427,8 @@ impl VkApiClient {
             .unwrap_or(0);
         let expires_at = if expires_in > 1_000_000_000 {
             expires_in * 1000
+        } else if expires_in > 0 {
+            now_ms() + expires_in * 1000
         } else {
             now_ms() + 180_000
         };
@@ -645,12 +649,27 @@ impl VkApiClient {
         };
 
         if let Some(err) = json.get("error") {
+            let code = err.get("error_code").and_then(|v| v.as_i64()).unwrap_or(0);
+            let msg = err.get("error_msg").and_then(|v| v.as_str()).map(String::from);
+            // Keep session alive for transient rate-limit / server errors
+            if matches!(code, 1 | 6 | 9 | 10 | 29) {
+                return QrPollResult {
+                    status: "waiting".to_string(),
+                    auth: None,
+                    code_length: None,
+                    detail: None,
+                    error: msg,
+                };
+            }
+            if let Ok(mut g) = self.qr_sessions.write() {
+                g.remove(auth_hash);
+            }
             return QrPollResult {
                 status: "expired".to_string(),
                 auth: None,
                 code_length: None,
                 detail: None,
-                error: err.get("error_msg").and_then(|v| v.as_str()).map(String::from),
+                error: msg,
             };
         }
 
@@ -1100,6 +1119,10 @@ impl VkApiClient {
     }
 
     fn map_track(&self, raw: &Value, is_in_library: bool) -> VkTrack {
+        self.map_track_inner(raw, is_in_library, true)
+    }
+
+    fn map_track_inner(&self, raw: &Value, is_in_library: bool, wrap_proxy: bool) -> VkTrack {
         let owner_id = raw.get("owner_id").and_then(|v| v.as_i64()).unwrap_or(0);
         let audio_id = raw.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
         let key = format!("{owner_id}_{audio_id}");
@@ -1199,8 +1222,13 @@ impl VkApiClient {
         };
 
         let fck_settings = self.fck_runtime.get_settings();
-        self.matcher
-            .apply_to_track(base, &fck_settings, |u| self.proxy.resolve_media_url(u))
+        if wrap_proxy {
+            self.matcher
+                .apply_to_track(base, &fck_settings, |u| self.proxy.resolve_media_url(u))
+        } else {
+            self.matcher
+                .apply_to_track(base, &fck_settings, |u| u.to_string())
+        }
     }
 
     fn map_playlist(&self, raw: &Value) -> VkPlaylist {
@@ -1491,6 +1519,7 @@ impl VkApiClient {
         let mut photo_url = String::new();
         let mut tracks: Vec<VkTrack> = Vec::new();
         let mut albums_map: HashMap<String, VkPlaylist> = HashMap::new();
+        let mut first_err: Option<String> = None;
 
         let pick_artist_photo = |obj: &Value| -> String {
             if let Some(arr) = obj.get("photo").and_then(|v| v.as_array()) {
@@ -1550,21 +1579,28 @@ impl VkApiClient {
         }
 
         if let Some(ref rid) = resolved_id {
-            if let Ok(res) = self
+            match self
                 .call_method(
                     "audio.getAudiosByArtist",
                     &[("artist_id", rid.clone()), ("offset", "0".into()), ("count", "100".into())],
                 )
                 .await
             {
-                if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
-                    tracks = items.iter().map(|i| self.map_track(i, false)).collect();
+                Ok(res) => {
+                    if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                        tracks = items.iter().map(|i| self.map_track(i, false)).collect();
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
                 }
             }
         }
 
         if tracks.is_empty() {
-            if let Ok(res) = self
+            match self
                 .call_method(
                     "audio.search",
                     &[
@@ -1577,55 +1613,83 @@ impl VkApiClient {
                 )
                 .await
             {
-                if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
-                    tracks = items.iter().map(|i| self.map_track(i, false)).collect();
+                Ok(res) => {
+                    if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                        tracks = items.iter().map(|i| self.map_track(i, false)).collect();
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
                 }
             }
         }
 
         if tracks.is_empty() {
-            if let Ok(res) = self
+            match self
                 .call_method(
                     "audio.search",
                     &[("q", resolved_name.clone()), ("offset", "0".into()), ("count", "80".into())],
                 )
                 .await
             {
-                if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
-                    tracks = items.iter().map(|i| self.map_track(i, false)).collect();
+                Ok(res) => {
+                    if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                        tracks = items.iter().map(|i| self.map_track(i, false)).collect();
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
                 }
             }
         }
 
         if let Some(ref rid) = resolved_id {
-            if let Ok(res) = self
+            match self
                 .call_method(
                     "audio.getAlbumsByArtist",
                     &[("artist_id", rid.clone()), ("offset", "0".into()), ("count", "24".into())],
                 )
                 .await
             {
-                if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
-                    for raw in items {
-                        let pl = self.map_playlist(raw);
-                        albums_map.insert(pl.key.clone(), pl);
+                Ok(res) => {
+                    if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                        for raw in items {
+                            let pl = self.map_playlist(raw);
+                            albums_map.insert(pl.key.clone(), pl);
+                        }
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
                     }
                 }
             }
         }
 
         if albums_map.is_empty() {
-            if let Ok(res) = self
+            match self
                 .call_method(
                     "audio.searchAlbums",
                     &[("q", resolved_name.clone()), ("offset", "0".into()), ("count", "16".into())],
                 )
                 .await
             {
-                if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
-                    for raw in items {
-                        let pl = self.map_playlist(raw);
-                        albums_map.insert(pl.key.clone(), pl);
+                Ok(res) => {
+                    if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                        for raw in items {
+                            let pl = self.map_playlist(raw);
+                            albums_map.insert(pl.key.clone(), pl);
+                        }
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
                     }
                 }
             }
@@ -1687,6 +1751,11 @@ impl VkApiClient {
             }
         }
 
+        let error = if tracks.is_empty() && albums.is_empty() {
+            first_err
+        } else {
+            None
+        };
         VkArtistProfile {
             id: resolved_id,
             name: resolved_name,
@@ -1694,21 +1763,44 @@ impl VkApiClient {
             tracks,
             albums,
             related_artists,
-            error: None,
+            error,
         }
     }
 
     pub async fn resolve_raw_audio(&self, track: &VkTrack, force_refresh: bool) -> ResolvedAudio {
+        if let Some(ref lp) = track.local_path {
+            if !lp.is_empty() && Path::new(lp).exists() {
+                return ResolvedAudio {
+                    ok: true,
+                    is_hls: Some(false),
+                    url: Some(lp.clone()),
+                    title: Some(track.title.clone()),
+                    artist: Some(track.artist.clone()),
+                    cover_url: Some(track.cover_url.clone()),
+                    lyrics_url: track.lyrics_url.clone(),
+                    is_replaced: Some(track.is_replaced),
+                    error: None,
+                };
+            }
+        }
+
+        let mut track_clean = track.clone();
+        if track_clean.url.starts_with("http://127.0.0.1:") {
+            track_clean.url = crate::media_proxy::unwrap_proxy_url(&track_clean.url).unwrap_or_default();
+        }
+
         let fck_settings = self.fck_runtime.get_settings();
         let matched = self
             .matcher
-            .apply_to_track(track.clone(), &fck_settings, |u| u.to_string());
+            .apply_to_track(track_clean.clone(), &fck_settings, |u| u.to_string());
+        let audio_replaced = !matched.url.is_empty() && matched.url != track_clean.url;
         let has_valid = !matched.url.is_empty()
+            && !matched.url.starts_with("http://127.0.0.1:")
             && (matched.url.starts_with("http://")
                 || matched.url.starts_with("https://")
                 || Path::new(&matched.url).exists());
 
-        if has_valid && (matched.is_replaced || !force_refresh) {
+        if has_valid && (audio_replaced || !force_refresh) {
             return ResolvedAudio {
                 ok: true,
                 is_hls: Some(is_hls_url(&matched.url)),
@@ -1735,7 +1827,7 @@ impl VkApiClient {
                         ..Default::default()
                     };
                 };
-                let mapped = self.map_track(fresh, track.is_in_library.unwrap_or(false));
+                let mapped = self.map_track_inner(fresh, track.is_in_library.unwrap_or(false), false);
                 if mapped.url.is_empty() {
                     return ResolvedAudio {
                         ok: false,

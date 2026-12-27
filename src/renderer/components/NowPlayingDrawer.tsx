@@ -69,6 +69,15 @@ export function NowPlayingDrawer({
   }, [openTab, activeLine]);
 
   useEffect(() => {
+    autoScrollPausedRef.current = false;
+    setShowJumpBtn(false);
+    if (pauseTimerRef.current !== null) {
+      window.clearTimeout(pauseTimerRef.current);
+      pauseTimerRef.current = null;
+    }
+  }, [currentTrack?.key]);
+
+  useEffect(() => {
     return () => {
       if (pauseTimerRef.current !== null) window.clearTimeout(pauseTimerRef.current);
     };
@@ -231,6 +240,7 @@ export function NowPlayingDrawer({
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
+                  e.stopPropagation();
                   if (dragIdx !== null && dragIdx !== i) {
                     onMoveQueueItem(dragIdx, i);
                   }

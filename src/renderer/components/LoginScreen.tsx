@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { VkClientProfile } from '../../shared/types';
 import { IconQr, IconRefresh, IconShield } from './Icons';
 
@@ -35,8 +35,18 @@ export function LoginScreen({ onSuccess }: Props) {
   const [tokenInput, setTokenInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const qrReqIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const startQr = useCallback(async () => {
+    const reqId = ++qrReqIdRef.current;
     setQrStatus('loading');
     setQrMessage('Создаём безопасный QR-код...');
     setQrImg('');
@@ -46,6 +56,7 @@ export function LoginScreen({ onSuccess }: Props) {
     setShowQrCodeBox(false);
     setQrCodeError(null);
     const res = await window.vkDesktop.qrStart();
+    if (!mountedRef.current || qrReqIdRef.current !== reqId) return;
     if (!res.ok || !res.qrDataUrl || !res.authHash) {
       setQrStatus('error');
       setQrMessage(res.error || 'Не удалось создать QR-код');
@@ -60,15 +71,20 @@ export function LoginScreen({ onSuccess }: Props) {
 
   // Auto-generate QR when on QR tab
   useEffect(() => {
-    if (mode !== 'qr') return;
+    if (mode !== 'qr') {
+      qrReqIdRef.current += 1;
+      return;
+    }
     void startQr();
   }, [mode, startQr]);
 
-  // Poll QR status every 2s
+  // Poll QR status every 2s without overlapping requests
   useEffect(() => {
     if (mode !== 'qr' || !qrHash || (qrStatus !== 'waiting' && qrStatus !== 'scanned')) return;
     let active = true;
-    const timer = window.setInterval(async () => {
+    let timer: number | null = null;
+    const pollOnce = async () => {
+      if (!active) return;
       const res = await window.vkDesktop.qrPoll(qrHash);
       if (!active) return;
       if (res.status === 'waiting') {
@@ -78,27 +94,31 @@ export function LoginScreen({ onSuccess }: Props) {
         setShowQrCodeBox(true);
         setQrMessage(res.detail || 'QR отсканирован — введите код с телефона или подтвердите вход');
       } else if (res.status === 'need_code') {
-        clearInterval(timer);
         setQrStatus('need_code');
         setShowQrCodeBox(true);
         setQrMessage(res.detail || 'Введите код подтверждения с телефона');
+        return;
       } else if (res.status === 'confirmed') {
-        clearInterval(timer);
         setQrMessage('Вход выполнен!');
         onSuccess?.();
+        return;
       } else if (res.status === 'expired') {
-        clearInterval(timer);
         setQrStatus('expired');
         setQrMessage('Время QR-кода истекло. Нажмите «Обновить QR».');
+        return;
       } else if (res.status === 'error') {
-        clearInterval(timer);
         setQrStatus('error');
         setQrMessage(res.error || 'Ошибка входа по QR');
+        return;
       }
-    }, 2000);
+      if (active) {
+        timer = window.setTimeout(() => void pollOnce(), 2000);
+      }
+    };
+    timer = window.setTimeout(() => void pollOnce(), 2000);
     return () => {
       active = false;
-      clearInterval(timer);
+      if (timer !== null) clearTimeout(timer);
     };
   }, [mode, qrHash, qrStatus, onSuccess]);
 
@@ -284,7 +304,17 @@ export function LoginScreen({ onSuccess }: Props) {
               placeholder="Телефон или email"
               autoComplete="username"
               value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              onChange={(e) => {
+                setUsername(e.target.value);
+                if (need2fa || captchaSid) {
+                  setNeed2fa(false);
+                  setCode('');
+                  setPhoneMask('');
+                  setCaptchaSid('');
+                  setCaptchaImg('');
+                  setCaptchaKey('');
+                }
+              }}
             />
             <input
               className="input"
@@ -292,7 +322,17 @@ export function LoginScreen({ onSuccess }: Props) {
               placeholder="Пароль"
               autoComplete="current-password"
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (need2fa || captchaSid) {
+                  setNeed2fa(false);
+                  setCode('');
+                  setPhoneMask('');
+                  setCaptchaSid('');
+                  setCaptchaImg('');
+                  setCaptchaKey('');
+                }
+              }}
             />
 
             {need2fa && (

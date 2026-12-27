@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CustomPlaylist, VkTrack } from '../../shared/types';
 import {
   IconCopy,
@@ -74,12 +74,27 @@ export function TrackContextMenu({
     };
   }, [menu, onClose]);
 
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!menu || !ref.current) {
+      setPos(null);
+      return;
+    }
+    const rect = ref.current.getBoundingClientRect();
+    const w = rect.width || 248;
+    const h = rect.height || 430;
+    const left = Math.max(8, Math.min(menu.x, window.innerWidth - w - 8));
+    const top = Math.max(8, Math.min(menu.y, window.innerHeight - h - 8));
+    setPos({ left, top });
+  }, [menu, customPlaylists.length]);
+
   if (!menu) return null;
 
-  const menuW = 248;
-  const menuH = 380 + Math.min(3, customPlaylists.length) * 30;
-  const left = Math.min(window.innerWidth - menuW - 10, Math.max(8, menu.x));
-  const top = Math.min(window.innerHeight - menuH - 10, Math.max(8, menu.y));
+  const fallbackLeft = Math.max(8, Math.min(menu.x, window.innerWidth - 256));
+  const fallbackTop = Math.max(8, Math.min(menu.y, window.innerHeight - 440));
+  const left = pos ? pos.left : fallbackLeft;
+  const top = pos ? pos.top : fallbackTop;
   const primaryArtist = menu.track.artists?.[0] ?? { name: menu.track.artist.split(',')[0].trim() };
 
   const act = (fn: () => void) => {
