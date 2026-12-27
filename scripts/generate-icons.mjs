@@ -67,47 +67,12 @@ function clamp(v, min = 0, max = 1) {
   return Math.max(min, Math.min(max, v));
 }
 
-function blendPixel(rgba, w, x, y, r, g, b, a) {
-  if (x < 0 || y < 0 || x >= w) return;
-  const idx = (y * w + x) * 4;
-  if (idx < 0 || idx + 3 >= rgba.length) return;
-  const srcA = clamp(a);
-  if (srcA <= 0) return;
-  const dstA = rgba[idx + 3] / 255;
-  const outA = srcA + dstA * (1 - srcA);
-  if (outA <= 0) return;
-  rgba[idx] = Math.round((r * srcA + rgba[idx] * dstA * (1 - srcA)) / outA);
-  rgba[idx + 1] = Math.round((g * srcA + rgba[idx + 1] * dstA * (1 - srcA)) / outA);
-  rgba[idx + 2] = Math.round((b * srcA + rgba[idx + 2] * dstA * (1 - srcA)) / outA);
-  rgba[idx + 3] = Math.round(outA * 255);
-}
-
 function sdRoundedBox(px, py, cx, cy, hw, hh, r) {
   const qx = Math.abs(px - cx) - hw + r;
   const qy = Math.abs(py - cy) - hh + r;
   const outside = Math.hypot(Math.max(qx, 0), Math.max(qy, 0));
   const inside = Math.min(Math.max(qx, qy), 0);
   return outside + inside - r;
-}
-
-function pointInTriangle(px, py, ax, ay, bx, by, cx, cy) {
-  const v0x = cx - ax;
-  const v0y = cy - ay;
-  const v1x = bx - ax;
-  const v1y = by - ay;
-  const v2x = px - ax;
-  const v2y = py - ay;
-  const dot00 = v0x * v0x + v0y * v0y;
-  const dot01 = v0x * v1x + v0y * v1y;
-  const dot02 = v0x * v2x + v0y * v2y;
-  const dot11 = v1x * v1x + v1y * v1y;
-  const dot12 = v1x * v2x + v1y * v2y;
-  const denom = dot00 * dot11 - dot01 * dot01;
-  if (denom === 0) return false;
-  const inv = 1 / denom;
-  const u = (dot11 * dot02 - dot01 * dot12) * inv;
-  const v = (dot00 * dot12 - dot01 * dot02) * inv;
-  return u >= 0 && v >= 0 && u + v <= 1;
 }
 
 function createAppIcon(size) {
@@ -185,32 +150,10 @@ function createAppIcon(size) {
   return encodePng(size, size, rgba);
 }
 
-function createControlIcon(size, drawFn) {
-  const rgba = Buffer.alloc(size * size * 4);
-  const samples = 4;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      let hit = 0;
-      for (let sy = 0; sy < samples; sy++) {
-        for (let sx = 0; sx < samples; sx++) {
-          const u = (x + (sx + 0.5) / samples) / size;
-          const v = (y + (sy + 0.5) / samples) / size;
-          if (drawFn(u, v)) hit++;
-        }
-      }
-      if (hit > 0) {
-        blendPixel(rgba, size, x, y, 240, 244, 250, hit / (samples * samples));
-      }
-    }
-  }
-  return encodePng(size, size, rgba);
-}
-
 function encodeIco(pngBuffers) {
-  // Standard ICO container wrapping PNG payloads (supported natively on Windows Vista+)
   const header = Buffer.alloc(6);
-  header.writeUInt16LE(0, 0); // reserved
-  header.writeUInt16LE(1, 2); // type 1 = icon
+  header.writeUInt16LE(0, 0);
+  header.writeUInt16LE(1, 2);
   header.writeUInt16LE(pngBuffers.length, 4);
 
   const dirEntries = [];
@@ -221,8 +164,8 @@ function encodeIco(pngBuffers) {
     entry[1] = item.size >= 256 ? 0 : item.size;
     entry[2] = 0;
     entry[3] = 0;
-    entry.writeUInt16LE(1, 4); // planes
-    entry.writeUInt16LE(32, 6); // bpp
+    entry.writeUInt16LE(1, 4);
+    entry.writeUInt16LE(32, 6);
     entry.writeUInt32LE(item.data.length, 8);
     entry.writeUInt32LE(offset, 12);
     dirEntries.push(entry);
@@ -245,41 +188,6 @@ fs.writeFileSync(
     { size: 64, data: icon64 },
     { size: 32, data: icon32 },
   ])
-);
-
-fs.writeFileSync(
-  path.join(assetsDir, 'play.png'),
-  createControlIcon(32, (u, v) => pointInTriangle(u, v, 0.30, 0.20, 0.30, 0.80, 0.78, 0.50))
-);
-
-fs.writeFileSync(
-  path.join(assetsDir, 'pause.png'),
-  createControlIcon(
-    32,
-    (u, v) =>
-      sdRoundedBox(u, v, 0.36, 0.50, 0.08, 0.28, 0.025) < 0 ||
-      sdRoundedBox(u, v, 0.64, 0.50, 0.08, 0.28, 0.025) < 0
-  )
-);
-
-fs.writeFileSync(
-  path.join(assetsDir, 'next.png'),
-  createControlIcon(
-    32,
-    (u, v) =>
-      pointInTriangle(u, v, 0.22, 0.22, 0.22, 0.78, 0.62, 0.50) ||
-      sdRoundedBox(u, v, 0.70, 0.50, 0.055, 0.27, 0.02) < 0
-  )
-);
-
-fs.writeFileSync(
-  path.join(assetsDir, 'prev.png'),
-  createControlIcon(
-    32,
-    (u, v) =>
-      pointInTriangle(u, v, 0.78, 0.22, 0.78, 0.78, 0.38, 0.50) ||
-      sdRoundedBox(u, v, 0.30, 0.50, 0.055, 0.27, 0.02) < 0
-  )
 );
 
 console.log('Generated icons in', assetsDir);

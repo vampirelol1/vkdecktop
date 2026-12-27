@@ -1,3 +1,2 @@
 @echo off
-cd /d "%~dp0"
-call npm.cmd start
+start "" "%~dp0release\Vexa.exe"
