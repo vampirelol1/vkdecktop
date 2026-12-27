@@ -53,7 +53,8 @@ $latest = [ordered]@{
 }
 
 $latestPath = Join-Path $env:TEMP "latest.json"
-$latest | ConvertTo-Json -Depth 10 | Set-Content $latestPath -Encoding UTF8
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($latestPath, ($latest | ConvertTo-Json -Depth 10), $utf8NoBom)
 
 gh release create "v$Version" $setupExe $sigFile $latestPath --repo $Repo --title "Vexa v$Version" --notes $Notes
 Write-Host "Published Vexa v$Version to $Repo" -ForegroundColor Green
