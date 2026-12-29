@@ -332,9 +332,24 @@ export const IconMiniPlayer = ({ size = 14 }: IconProps) => (
   </svg>
 );
 
-export const IconCommand = ({ size = 14 }: IconProps) => (
+export const IconHome = ({ size = 18 }: IconProps) => (
   <svg {...p(size)}>
-    <path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z" />
+    <path d="M3 10.5 12 3l9 7.5" />
+    <path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5" />
+  </svg>
+);
+
+export const IconWave = ({ size = 18 }: IconProps) => (
+  <svg {...p(size)}>
+    <path d="M3 12h2l2.5-6 3 12 3-9 2.5 5 2-2h3" />
+  </svg>
+);
+
+export const IconMore = ({ size = 16 }: IconProps) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
+    <circle cx="12" cy="5" r="2" />
+    <circle cx="12" cy="12" r="2" />
+    <circle cx="12" cy="19" r="2" />
   </svg>
 );
 
@@ -391,5 +406,51 @@ export const IconFolderPlus = ({ size = 15 }: IconProps) => (
   <svg {...p(size)}>
     <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
     <path d="M12 11v6M9 14h6" />
+  </svg>
+);
+
+export const IconShare = ({ size = 16 }: IconProps) => (
+  <svg {...p(size)}>
+    <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" opacity="0" />
+    <path d="M14 5l6 6-6 6" />
+    <path d="M4 19v-2a6 6 0 0 1 6-6h10" />
+  </svg>
+);
+
+export const IconThumbDown = ({ size = 16 }: IconProps) => (
+  <svg {...p(size)}>
+    <path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3z" />
+    <path d="M17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17" />
+  </svg>
+);
+
+export const IconLink = ({ size = 16 }: IconProps) => (
+  <svg {...p(size)}>
+    <rect x="9" y="9" width="11" height="11" rx="2" />
+    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  </svg>
+);
+
+export const IconPlaylistAdd = ({ size = 16 }: IconProps) => (
+  <svg {...p(size)}>
+    <path d="M3 6h12" />
+    <path d="M3 12h12" />
+    <path d="M3 18h8" />
+    <path d="M18 14v6M15 17h6" />
+  </svg>
+);
+
+export const IconChevronDown = ({ size = 15 }: IconProps) => (
+  <svg {...p(size)}>
+    <path d="m6 9 6 6 6-6" />
+  </svg>
+);
+
+export const IconFilm = ({ size = 16 }: IconProps) => (
+  <svg {...p(size)}>
+    <rect x="2" y="4" width="20" height="16" rx="2.5" />
+    <line x1="7" y1="4" x2="7" y2="20" />
+    <line x1="17" y1="4" x2="17" y2="20" />
+    <line x1="2" y1="12" x2="22" y2="12" />
   </svg>
 );

@@ -118,6 +118,24 @@ pub struct AppSettings {
     pub compact_mode: bool,
     #[serde(default)]
     pub reduced_effects: bool,
+    #[serde(default)]
+    pub normalize_volume: bool,
+    #[serde(default)]
+    pub autostart: bool,
+    #[serde(default)]
+    pub start_minimized: bool,
+    #[serde(default)]
+    pub broadcast_status: bool,
+    #[serde(default = "default_lyrics_size")]
+    pub lyrics_size: String,
+    #[serde(default = "default_lyrics_align")]
+    pub lyrics_align: String,
+    #[serde(default = "default_focus_layout")]
+    pub focus_layout: String,
+    #[serde(default = "default_true")]
+    pub cinema_beat_glow: bool,
+    #[serde(default = "default_true")]
+    pub autoplay_similar: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default)]
@@ -145,6 +163,15 @@ impl Default for AppSettings {
             crossfade_sec: 0.0,
             compact_mode: false,
             reduced_effects: false,
+            normalize_volume: false,
+            autostart: false,
+            start_minimized: false,
+            broadcast_status: false,
+            lyrics_size: default_lyrics_size(),
+            lyrics_align: default_lyrics_align(),
+            focus_layout: default_focus_layout(),
+            cinema_beat_glow: true,
+            autoplay_similar: true,
             auto_check_updates: true,
             equalizer: EqSettings::default(),
             discord_rpc: DiscordRpcSettings::default(),
@@ -171,6 +198,15 @@ pub struct SettingsPatch {
     pub crossfade_sec: Option<f64>,
     pub compact_mode: Option<bool>,
     pub reduced_effects: Option<bool>,
+    pub normalize_volume: Option<bool>,
+    pub autostart: Option<bool>,
+    pub start_minimized: Option<bool>,
+    pub broadcast_status: Option<bool>,
+    pub lyrics_size: Option<String>,
+    pub lyrics_align: Option<String>,
+    pub focus_layout: Option<String>,
+    pub cinema_beat_glow: Option<bool>,
+    pub autoplay_similar: Option<bool>,
     pub auto_check_updates: Option<bool>,
     pub equalizer: Option<EqSettingsPatch>,
     pub discord_rpc: Option<DiscordRpcSettingsPatch>,
@@ -286,6 +322,15 @@ pub struct VkArtistRef {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct VkArtistSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    pub photo_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VkAlbumRef {
     pub id: i64,
     pub owner_id: i64,
@@ -325,6 +370,8 @@ pub struct VkTrack {
     pub local_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_radio: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -340,6 +387,24 @@ pub struct VkPlaylist {
     pub author_name: String,
     pub cover_url: String,
     pub total_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_edit: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub year: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatePlaylistResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playlist: Option<VkPlaylist>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -404,6 +469,8 @@ pub struct DownloadResult {
 pub struct SimpleOpResult {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
@@ -450,10 +517,42 @@ pub struct BackupImportResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SyncedLyricWord {
+    pub begin: u64,
+    pub end: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncedLyricLine {
     pub begin: u64,
     pub end: u64,
     pub line: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<SyncedLyricWord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VkVideoClip {
+    pub id: String,
+    pub owner_id: i64,
+    pub title: String,
+    pub duration: u64,
+    pub views: u64,
+    pub thumbnail_url: String,
+    pub video_url: String,
+    pub is_hls: bool,
+    pub quality: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VkVideoSearchResult {
+    pub clips: Vec<VkVideoClip>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -585,6 +684,104 @@ pub struct FckCensorState {
     pub overrides_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VkCatalogSectionMeta {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VkCatalogRecommendedPlaylist {
+    pub playlist: VkPlaylist,
+    pub percentage: f64,
+    pub percentage_title: String,
+    pub color: String,
+    pub cover_url: String,
+    pub owner_name: String,
+    pub owner_photo: String,
+    pub tracks: Vec<VkTrack>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VkCatalogBlock {
+    pub id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    pub data_type: String,
+    pub layout: String,
+    pub tracks: Vec<VkTrack>,
+    pub playlists: Vec<VkPlaylist>,
+    pub recommended_playlists: Vec<VkCatalogRecommendedPlaylist>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VkCatalogSubmix {
+    pub title: String,
+    pub mix_id: String,
+    pub entity_id: String,
+    pub image_url: String,
+    pub style: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VkCatalogResult {
+    pub sections: Vec<VkCatalogSectionMeta>,
+    pub active_section_id: String,
+    #[serde(default)]
+    pub submixes: Vec<VkCatalogSubmix>,
+    pub blocks: Vec<VkCatalogBlock>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VkMixOption {
+    pub id: String,
+    pub title: String,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VkMixCategory {
+    pub id: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub cat_type: String,
+    pub options: Vec<VkMixOption>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VkMixSettingsResult {
+    pub title: String,
+    pub categories: Vec<VkMixCategory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WaveConfig {
+    #[serde(default)]
+    pub mood: String,
+    #[serde(default)]
+    pub familiarity: String,
+    #[serde(default)]
+    pub language: String,
+    pub genre: Option<String>,
+    pub seed_artist: Option<String>,
+    pub seed_track_key: Option<String>,
+    pub label: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyConfig {
@@ -608,6 +805,15 @@ fn default_volume() -> f64 {
 }
 fn default_visualizer_mode() -> String {
     "bars".to_string()
+}
+fn default_lyrics_size() -> String {
+    "normal".to_string()
+}
+fn default_lyrics_align() -> String {
+    "left".to_string()
+}
+fn default_focus_layout() -> String {
+    "classic".to_string()
 }
 fn default_eq_preset() -> String {
     "flat".to_string()

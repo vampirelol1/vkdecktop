@@ -25,6 +25,8 @@ static HLS_URI_ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"URI="([^"]
 
 const PROXY_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const VK_ANDROID_VIDEO_USER_AGENT: &str =
+    "VKAndroidApp/8.99-23423 (Android 14; SDK 34; arm64-v8a; Pixel 8; ru; 2400x1080)";
 
 #[derive(Clone)]
 struct ProxyState {
@@ -209,6 +211,9 @@ fn mime_for_path(path: &Path) -> &'static str {
         Some("wav") => "audio/wav",
         Some("flac") => "audio/flac",
         Some("webm") => "audio/webm",
+        Some("mp4") | Some("m4v") => "video/mp4",
+        Some("mkv") => "video/x-matroska",
+        Some("mov") => "video/quicktime",
         Some("ts") => "video/mp2t",
         Some("m3u8") => "application/vnd.apple.mpegurl",
         _ => "application/octet-stream",
@@ -424,13 +429,24 @@ async fn handle_proxy(
         return cors_error(StatusCode::FORBIDDEN, "Host not allowed");
     }
 
-    let mut req = state.client.get(parsed.clone()).header(header::USER_AGENT, PROXY_USER_AGENT);
     let host_lc = host.to_lowercase();
-    if host_lc.contains("vkuseraudio")
-        || host_lc.contains("userapi.com")
-        || host_lc.contains("vk-cdn.net")
-        || host_lc.contains("vkuser.net")
-        || host_lc.contains("mycdn.me")
+    let is_vk_android_video = host_lc.contains("okcdn.ru")
+        || host_lc.contains("vkuservideo")
+        || host_lc.contains("vkvideo")
+        || target.contains("srcAg=VK_ANDROID")
+        || target.contains("srcAg=GECKO");
+    let ua = if is_vk_android_video {
+        VK_ANDROID_VIDEO_USER_AGENT
+    } else {
+        PROXY_USER_AGENT
+    };
+    let mut req = state.client.get(parsed.clone()).header(header::USER_AGENT, ua);
+    if !is_vk_android_video
+        && (host_lc.contains("vkuseraudio")
+            || host_lc.contains("userapi.com")
+            || host_lc.contains("vk-cdn.net")
+            || host_lc.contains("vkuser.net")
+            || host_lc.contains("mycdn.me"))
     {
         req = req
             .header("Referer", "https://vk.com/")

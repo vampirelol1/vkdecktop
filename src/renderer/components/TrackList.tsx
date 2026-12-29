@@ -1,13 +1,17 @@
-import { useState, type CSSProperties } from 'react';
-import type { VkTrack } from '../../shared/types';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import type { CustomPlaylist, VkPlaylist, VkTrack } from '../../shared/types';
 import {
   IconCheck,
+  IconClose,
   IconDownload,
   IconMinus,
+  IconMore,
   IconMusic,
   IconPause,
   IconPlay,
+  IconPlaylistAdd,
   IconPlus,
+  IconQueue,
   IconSwap,
   IconTrash,
 } from './Icons';
@@ -24,8 +28,16 @@ interface Props {
   onArtistClick?: (artistName: string, artistId?: string) => void;
   markReplaced?: boolean;
   libraryKeys?: Set<string>;
+  isTrackInLibrary?: (track: VkTrack) => boolean;
   downloadingKeys?: Set<string>;
   mode?: 'library' | 'external' | 'offline';
+  customPlaylists?: CustomPlaylist[];
+  editableVkPlaylists?: VkPlaylist[];
+  onBulkAddToQueue?: (tracks: VkTrack[]) => void;
+  onBulkDownload?: (tracks: VkTrack[]) => void;
+  onBulkAddOrDelete?: (tracks: VkTrack[], mode: 'library' | 'external' | 'offline') => void;
+  onBulkAddToCustomPlaylist?: (plId: string, tracks: VkTrack[]) => void;
+  onBulkAddToVkPlaylist?: (pl: VkPlaylist, tracks: VkTrack[]) => void;
 }
 
 function formatDuration(sec: number): string {
@@ -47,20 +59,80 @@ export function TrackList({
   onArtistClick,
   markReplaced = true,
   libraryKeys,
+  isTrackInLibrary,
   downloadingKeys,
   mode = 'external',
+  customPlaylists = [],
+  editableVkPlaylists = [],
+  onBulkAddToQueue,
+  onBulkDownload,
+  onBulkAddOrDelete,
+  onBulkAddToCustomPlaylist,
+  onBulkAddToVkPlaylist,
 }: Props) {
   const [brokenCovers, setBrokenCovers] = useState<Set<string>>(() => new Set());
+  const [draggingKey, setDraggingKey] = useState<string | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [bulkPlMenuOpen, setBulkPlMenuOpen] = useState(false);
+  const lastClickedIdxRef = useRef<number | null>(null);
+
+  // Clear selection when Escape pressed
+  useEffect(() => {
+    if (selectedKeys.size === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedKeys(new Set());
+        setBulkPlMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedKeys.size]);
+
+  // Prune selection keys that no longer exist in list
+  useEffect(() => {
+    if (selectedKeys.size === 0) return;
+    const valid = new Set(tracks.map((t) => t.key));
+    let changed = false;
+    for (const k of selectedKeys) {
+      if (!valid.has(k)) {
+        changed = true;
+        break;
+      }
+    }
+    if (changed) {
+      setSelectedKeys((prev) => {
+        const next = new Set<string>();
+        for (const k of prev) {
+          if (valid.has(k)) next.add(k);
+        }
+        return next;
+      });
+    }
+  }, [tracks, selectedKeys]);
+
+  const selectedTracks = useMemo(
+    () => tracks.filter((t) => selectedKeys.has(t.key)),
+    [tracks, selectedKeys]
+  );
 
   if (tracks.length === 0) {
     return <div className="empty-state">Список треков пуст</div>;
   }
 
+  const clearSelection = () => {
+    setSelectedKeys(new Set());
+    setBulkPlMenuOpen(false);
+  };
+
   return (
     <div className="track-list">
       {tracks.map((track, idx) => {
         const isCurrent = track.key === currentKey;
-        const inLib = mode === 'library' || Boolean(libraryKeys?.has(track.key));
+        const isSelected = selectedKeys.has(track.key);
+        const inLib =
+          mode === 'library' ||
+          Boolean(isTrackInLibrary ? isTrackInLibrary(track) : libraryKeys?.has(track.key));
         const isDownloading = Boolean(downloadingKeys?.has(track.key));
         const showCover = Boolean(track.coverUrl && !brokenCovers.has(track.coverUrl));
         const rowStyle = idx < 18 ? ({ '--row-i': idx } as CSSProperties) : undefined;
@@ -68,8 +140,50 @@ export function TrackList({
           <div
             key={`${track.key}-${idx}`}
             style={rowStyle}
-            className={`track-row ${idx < 18 ? 'row-anim' : ''} ${isCurrent ? 'active' : ''} ${track.isRestricted ? 'restricted' : ''}`}
-            onClick={() => onPlay(tracks, idx)}
+            draggable={!track.isRadio && !track.localPath}
+            onDragStart={(e) => {
+              if (track.isRadio || track.localPath) return;
+              try {
+                e.dataTransfer.setData('application/x-vexa-track', JSON.stringify(track));
+                e.dataTransfer.effectAllowed = 'copy';
+                setDraggingKey(track.key);
+              } catch {
+                // Ignore drag errors
+              }
+            }}
+            onDragEnd={() => setDraggingKey(null)}
+            className={`track-row ${idx < 18 ? 'row-anim' : ''} ${isCurrent ? 'active' : ''} ${isSelected ? 'selected' : ''} ${track.isRestricted ? 'restricted' : ''} ${draggingKey === track.key ? 'dragging-track' : ''}`}
+            onClick={(e) => {
+              if (e.ctrlKey || e.metaKey) {
+                e.preventDefault();
+                setSelectedKeys((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(track.key)) next.delete(track.key);
+                  else next.add(track.key);
+                  return next;
+                });
+                lastClickedIdxRef.current = idx;
+                return;
+              }
+              if (e.shiftKey && lastClickedIdxRef.current !== null) {
+                e.preventDefault();
+                const start = Math.min(lastClickedIdxRef.current, idx);
+                const end = Math.max(lastClickedIdxRef.current, idx);
+                setSelectedKeys((prev) => {
+                  const next = new Set(prev);
+                  for (let i = start; i <= end; i++) {
+                    if (tracks[i]) next.add(tracks[i].key);
+                  }
+                  return next;
+                });
+                return;
+              }
+              lastClickedIdxRef.current = idx;
+              if (selectedKeys.size > 0) {
+                clearSelection();
+              }
+              onPlay(tracks, idx);
+            }}
             onContextMenu={(e) => {
               if (!onContextMenu) return;
               e.preventDefault();
@@ -77,7 +191,9 @@ export function TrackList({
             }}
           >
             <div className="tr-index">
-              {isCurrent && isPlaying ? (
+              {isSelected ? (
+                <span className="tr-select-check" aria-hidden="true"><IconCheck size={13} /></span>
+              ) : isCurrent && isPlaying ? (
                 <div className="eq-bars" aria-hidden="true">
                   <span /><span /><span />
                 </div>
@@ -206,12 +322,122 @@ export function TrackList({
                   )}
                 </button>
               )}
+              {onContextMenu && (
+                <button
+                  className="tr-action-btn tr-more-btn"
+                  title="Ещё"
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    onContextMenu(track, rect.right, rect.bottom + 6);
+                  }}
+                >
+                  <IconMore size={15} />
+                </button>
+              )}
             </div>
 
             <div className="tr-duration">{formatDuration(track.duration)}</div>
           </div>
         );
       })}
+
+      {/* #7 Floating Bulk Action Bar */}
+      {selectedTracks.length > 0 && (
+        <div className="bulk-action-bar" role="toolbar" aria-label="Действия с выбранными треками">
+          <span className="bulk-count">Выбрано: {selectedTracks.length}</span>
+
+          {onBulkAddToQueue && (
+            <button
+              type="button"
+              className="bulk-btn"
+              onClick={() => {
+                onBulkAddToQueue(selectedTracks);
+                clearSelection();
+              }}
+            >
+              <IconQueue size={14} /> В очередь
+            </button>
+          )}
+
+          {(customPlaylists.length > 0 || editableVkPlaylists.length > 0) &&
+            (onBulkAddToCustomPlaylist || onBulkAddToVkPlaylist) && (
+              <div className="bulk-pl-wrap">
+                <button
+                  type="button"
+                  className="bulk-btn"
+                  onClick={() => setBulkPlMenuOpen((v) => !v)}
+                >
+                  <IconPlaylistAdd size={14} /> В плейлист ▾
+                </button>
+                {bulkPlMenuOpen && (
+                  <div className="bulk-pl-pop">
+                    {editableVkPlaylists.map((pl) => (
+                      <button
+                        key={`vk-${pl.key}`}
+                        type="button"
+                        className="bulk-pl-item"
+                        onClick={() => {
+                          onBulkAddToVkPlaylist?.(pl, selectedTracks);
+                          clearSelection();
+                        }}
+                      >
+                        <span className="vk-ctx-badge">VK</span>
+                        <span>{pl.title}</span>
+                      </button>
+                    ))}
+                    {customPlaylists.map((cp) => (
+                      <button
+                        key={`cp-${cp.id}`}
+                        type="button"
+                        className="bulk-pl-item"
+                        onClick={() => {
+                          onBulkAddToCustomPlaylist?.(cp.id, selectedTracks);
+                          clearSelection();
+                        }}
+                      >
+                        <span>{cp.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+          {onBulkDownload && mode !== 'offline' && (
+            <button
+              type="button"
+              className="bulk-btn"
+              onClick={() => {
+                onBulkDownload(selectedTracks);
+                clearSelection();
+              }}
+            >
+              <IconDownload size={14} /> Скачать
+            </button>
+          )}
+
+          {onBulkAddOrDelete && (
+            <button
+              type="button"
+              className={`bulk-btn ${mode === 'library' || mode === 'offline' ? 'danger' : ''}`}
+              onClick={() => {
+                onBulkAddOrDelete(selectedTracks, mode);
+                clearSelection();
+              }}
+            >
+              {mode === 'offline'
+                ? 'Удалить файлы'
+                : mode === 'library'
+                ? 'Удалить из Моей'
+                : 'В Мою музыку'}
+            </button>
+          )}
+
+          <button type="button" className="bulk-close" title="Сбросить выделение (Esc)" onClick={clearSelection}>
+            <IconClose size={14} />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

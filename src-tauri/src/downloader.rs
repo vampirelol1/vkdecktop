@@ -646,6 +646,7 @@ where
                 is_in_library: None,
                 local_path: Some(full_path),
                 file_size_bytes: Some(file_meta.len()),
+                is_radio: None,
             },
         ));
     }

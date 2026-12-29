@@ -8,6 +8,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use qrcode::render::svg;
 use qrcode::QrCode;
+use rand::seq::SliceRandom;
 use rand::RngCore;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -18,11 +19,15 @@ use crate::fckcensor_matcher::FckCensorMatcher;
 use crate::media_proxy::{is_hls_url, MediaProxy};
 use crate::types::{
     AuthState, LoginRequest, LoginResult, QrPollResult, QrSession, ResolvedAudio, VkAlbumRef,
-    VkArtistProfile, VkArtistRef, VkLyricsResult, VkPlaylist, VkSectionResult, VkTrack, VkUser,
+    VkArtistProfile, VkArtistRef, VkCatalogBlock, VkCatalogRecommendedPlaylist, VkCatalogResult,
+    VkCatalogSectionMeta, VkCatalogSubmix, VkLyricsResult, VkMixCategory, VkMixOption,
+    VkMixSettingsResult, VkPlaylist, VkSectionResult, VkTrack, VkUser, WaveConfig,
 };
 
 const QR_USER_AGENT: &str =
     "VKAndroidApp/8.48-19344 (Android 13; SDK 33; arm64-v8a; Pixel 7; ru; 2400x1080)";
+const MODERN_VK_USER_AGENT: &str =
+    "VKAndroidApp/8.99-23423 (Android 13; SDK 33; arm64-v8a; Pixel 7; ru; 2400x1080)";
 const API_VERSION: &str = "5.131";
 
 struct ClientProfile {
@@ -1080,6 +1085,15 @@ impl VkApiClient {
     }
 
     async fn call_method(&self, method: &str, params: &[(&str, String)]) -> Result<Value, String> {
+        self.call_method_v(method, params, API_VERSION).await
+    }
+
+    async fn call_method_v(
+        &self,
+        method: &str,
+        params: &[(&str, String)],
+        api_version: &str,
+    ) -> Result<Value, String> {
         let saved = self
             .saved
             .read()
@@ -1092,30 +1106,52 @@ impl VkApiClient {
             .map(|(k, v)| (k.to_string(), v.clone()))
             .collect();
         form.push(("access_token".to_string(), saved.access_token));
-        form.push(("v".to_string(), API_VERSION.to_string()));
-
-        let resp = self
-            .client
-            .post(format!("https://{}/method/{method}", self.api_domain()))
-            .header("User-Agent", p.user_agent)
-            .form(&form)
-            .send()
-            .await
-            .map_err(|e| format!("Network error: {e}"))?;
-        let data: Value = resp.json().await.map_err(|e| format!("JSON error: {e}"))?;
-        if let Some(err) = data.get("error") {
-            let code = err.get("error_code").and_then(|v| v.as_i64()).unwrap_or(0);
-            if code == 5 {
-                self.logout();
-                return Err("Сессия VK истекла — войдите снова".to_string());
-            }
-            let msg = err
-                .get("error_msg")
-                .and_then(|v| v.as_str())
-                .unwrap_or("VK API Error");
-            return Err(msg.to_string());
+        form.push(("v".to_string(), api_version.to_string()));
+        if !form.iter().any(|(k, _)| k == "lang") {
+            form.push(("lang".to_string(), "ru".to_string()));
         }
-        Ok(data.get("response").cloned().unwrap_or(Value::Null))
+
+        let ua = if api_version == "5.199" && saved.profile == "vk_android" {
+            MODERN_VK_USER_AGENT
+        } else {
+            p.user_agent
+        };
+        let url = format!("https://{}/method/{method}", self.api_domain());
+        let mut last_err = String::new();
+        for attempt in 0..3 {
+            let resp = self
+                .client
+                .post(&url)
+                .header("User-Agent", ua)
+                .form(&form)
+                .send()
+                .await
+                .map_err(|e| format!("Network error: {e}"))?;
+            let data: Value = resp.json().await.map_err(|e| format!("JSON error: {e}"))?;
+            if let Some(err) = data.get("error") {
+                let code = err.get("error_code").and_then(|v| v.as_i64()).unwrap_or(0);
+                if code == 5 {
+                    self.logout();
+                    return Err("Сессия VK истекла — войдите снова".to_string());
+                }
+                if code == 6 && attempt < 2 {
+                    tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                    continue;
+                }
+                last_err = err
+                    .get("error_msg")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("VK API Error")
+                    .to_string();
+                return Err(last_err);
+            }
+            return Ok(data.get("response").cloned().unwrap_or(Value::Null));
+        }
+        Err(if last_err.is_empty() {
+            "VK API Error".to_string()
+        } else {
+            last_err
+        })
     }
 
     fn map_track(&self, raw: &Value, is_in_library: bool) -> VkTrack {
@@ -1219,6 +1255,7 @@ impl VkApiClient {
             is_in_library: Some(is_in_library),
             local_path: None,
             file_size_bytes: None,
+            is_radio: None,
         };
 
         let fck_settings = self.fck_runtime.get_settings();
@@ -1240,6 +1277,37 @@ impl VkApiClient {
         } else {
             pick_largest_photo(raw.get("thumbs").and_then(|v| v.as_array()).and_then(|a| a.first()))
         };
+        let subtitle_author = raw
+            .get("subtitle")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let author_name = if !subtitle_author.is_empty() {
+            subtitle_author
+        } else {
+            raw.get("main_artists")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|a| a.get("name").and_then(|v| v.as_str()))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default()
+        };
+        let can_edit = raw
+            .get("permissions")
+            .and_then(|p| p.get("edit"))
+            .and_then(|v| v.as_bool());
+        let year = raw.get("year").and_then(|v| v.as_i64()).filter(|&y| y > 0);
+        let album_type = raw
+            .get("album_type")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from);
         VkPlaylist {
             key: format!("{owner_id}_{playlist_id}"),
             owner_id,
@@ -1259,19 +1327,23 @@ impl VkApiClient {
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .map(String::from),
-            author_name: raw
-                .get("subtitle")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
+            author_name,
             cover_url,
             total_count: raw.get("count").and_then(|v| v.as_i64()).unwrap_or(0),
+            main_color: raw
+                .get("main_color")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(String::from),
+            can_edit,
+            year,
+            album_type,
         }
     }
 
     pub async fn get_my_tracks(&self, offset: i64) -> VkSectionResult {
         match self
-            .call_method("audio.get", &[("offset", offset.to_string()), ("count", "200".into())])
+            .call_method("audio.get", &[("offset", offset.to_string()), ("count", "500".into())])
             .await
         {
             Ok(res) => {
@@ -1511,6 +1583,488 @@ impl VkApiClient {
         }
     }
 
+    pub async fn get_wave_tracks(
+        &self,
+        config: &WaveConfig,
+        exclude_keys: &[String],
+    ) -> VkSectionResult {
+        let excluded: HashSet<String> = exclude_keys.iter().cloned().collect();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut candidates: Vec<VkTrack> = Vec::new();
+        let mut first_err: Option<String> = None;
+
+        let mood = config.mood.trim().to_lowercase();
+        let fam = config.familiarity.trim().to_lowercase();
+        let lang = config.language.trim().to_lowercase();
+        let genre = config
+            .genre
+            .as_deref()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
+        let seed_artist = config
+            .seed_artist
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let seed_track_key = config
+            .seed_track_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let only_eng = if lang == "foreign" { "1" } else { "0" };
+
+        let push_items = |items: &[Value],
+                          in_lib: bool,
+                          out: &mut Vec<VkTrack>,
+                          seen_set: &mut HashSet<String>| {
+            for raw in items {
+                let mapped = self.map_track(raw, in_lib);
+                if mapped.key.is_empty()
+                    || excluded.contains(&mapped.key)
+                    || !seen_set.insert(mapped.key.clone())
+                {
+                    continue;
+                }
+                if mapped.is_restricted && mapped.url.is_empty() {
+                    continue;
+                }
+                out.push(mapped);
+            }
+        };
+
+        let my_uid = self
+            .saved
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.user_id));
+
+        let mut handled_primary = false;
+
+        // 1. Seed track
+        if let Some(tk) = seed_track_key {
+            handled_primary = true;
+            match self
+                .call_method(
+                    "audio.getRecommendations",
+                    &[
+                        ("target_audio", tk.to_string()),
+                        ("count", "60".into()),
+                        ("shuffle", "1".into()),
+                    ],
+                )
+                .await
+            {
+                Ok(res) => {
+                    if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                        push_items(items, false, &mut candidates, &mut seen);
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        // 2. Seed artist ("В стиле ...")
+        else if let Some(artist) = seed_artist {
+            handled_primary = true;
+            let mut seed_keys: Vec<String> = Vec::new();
+            match self
+                .call_method(
+                    "audio.search",
+                    &[
+                        ("q", artist.to_string()),
+                        ("performer_only", "1".into()),
+                        ("sort", "2".into()),
+                        ("count", "35".into()),
+                    ],
+                )
+                .await
+            {
+                Ok(res) => {
+                    if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                        for raw in items.iter().take(2) {
+                            let oid = raw.get("owner_id").and_then(|v| v.as_i64()).unwrap_or(0);
+                            let aid = raw.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                            if aid > 0 {
+                                seed_keys.push(format!("{oid}_{aid}"));
+                            }
+                        }
+                        push_items(items, false, &mut candidates, &mut seen);
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+            let mut similar_pool: Vec<VkTrack> = Vec::new();
+            for sk in seed_keys.into_iter().take(2) {
+                if let Ok(res) = self
+                    .call_method(
+                        "audio.getRecommendations",
+                        &[
+                            ("target_audio", sk),
+                            ("count", "45".into()),
+                            ("shuffle", "1".into()),
+                        ],
+                    )
+                    .await
+                {
+                    if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                        push_items(items, false, &mut similar_pool, &mut seen);
+                    }
+                }
+            }
+            if !similar_pool.is_empty() {
+                let mut rng = rand::thread_rng();
+                candidates.shuffle(&mut rng);
+                similar_pool.shuffle(&mut rng);
+                let mut mixed = Vec::with_capacity(candidates.len() + similar_pool.len());
+                let max_len = candidates.len().max(similar_pool.len());
+                for i in 0..max_len {
+                    if let Some(a) = candidates.get(i) {
+                        mixed.push(a.clone());
+                    }
+                    if let Some(b) = similar_pool.get(i) {
+                        mixed.push(b.clone());
+                    }
+                }
+                candidates = mixed;
+            }
+        }
+        // 3. Genre wave
+        else if let Some(ref g) = genre {
+            handled_primary = true;
+            if g == "phonk" {
+                match self
+                    .call_method(
+                        "audio.search",
+                        &[
+                            ("q", "phonk фонк".into()),
+                            ("sort", "2".into()),
+                            ("count", "60".into()),
+                        ],
+                    )
+                    .await
+                {
+                    Ok(res) => {
+                        if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                            push_items(items, false, &mut candidates, &mut seen);
+                        }
+                    }
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                }
+            } else if let Some(gid) = genre_slug_to_vk_id(g) {
+                match self
+                    .call_method(
+                        "audio.getPopular",
+                        &[
+                            ("genre_id", gid.to_string()),
+                            ("only_eng", only_eng.into()),
+                            ("count", "80".into()),
+                        ],
+                    )
+                    .await
+                {
+                    Ok(res) => {
+                        if let Some(items) = res.as_array() {
+                            push_items(items, false, &mut candidates, &mut seen);
+                        }
+                    }
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                }
+            }
+            if fam == "familiar" {
+                if let Ok(res) = self.call_method("audio.get", &[("count", "60".into())]).await {
+                    if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                        push_items(items, true, &mut candidates, &mut seen);
+                    }
+                }
+            } else if candidates.len() < 20 {
+                if let Ok(res) = self
+                    .call_method(
+                        "audio.getRecommendations",
+                        &[("count", "40".into()), ("shuffle", "1".into())],
+                    )
+                    .await
+                {
+                    if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                        push_items(items, false, &mut candidates, &mut seen);
+                    }
+                }
+            }
+        }
+        // 4. Instrumental language filter
+        else if lang == "instrumental" {
+            handled_primary = true;
+            match self
+                .call_method(
+                    "audio.getPopular",
+                    &[("genre_id", "6".into()), ("count", "70".into())],
+                )
+                .await
+            {
+                Ok(res) => {
+                    if let Some(items) = res.as_array() {
+                        push_items(items, false, &mut candidates, &mut seen);
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+            if let Ok(res) = self
+                .call_method(
+                    "audio.search",
+                    &[
+                        ("q", "instrumental soundtrack".into()),
+                        ("sort", "2".into()),
+                        ("count", "40".into()),
+                    ],
+                )
+                .await
+            {
+                if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                    push_items(items, false, &mut candidates, &mut seen);
+                }
+            }
+        }
+        // 5. Mood wave
+        else if !mood.is_empty() && mood != "any" {
+            handled_primary = true;
+            let (opt_gid, query) = match mood.as_str() {
+                "holiday" => (None, "новогодняя музыка new year"),
+                "happy" => (Some(2), "весёлая позитивная музыка"),
+                "sad" => (Some(17), "грустная музыка лирика"),
+                "energetic" => (Some(5), "тренировка спорт энергичная"),
+                "calm" => (Some(4), "спокойная chill lofi"),
+                "love" => (Some(2), "романтика любовь"),
+                "party" => (Some(5), "вечеринка клубная dance"),
+                _ => (None, "популярная музыка"),
+            };
+            if let Some(gid) = opt_gid {
+                match self
+                    .call_method(
+                        "audio.getPopular",
+                        &[
+                            ("genre_id", gid.to_string()),
+                            ("only_eng", only_eng.into()),
+                            ("count", "40".into()),
+                        ],
+                    )
+                    .await
+                {
+                    Ok(res) => {
+                        if let Some(items) = res.as_array() {
+                            push_items(items, false, &mut candidates, &mut seen);
+                        }
+                    }
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                }
+            }
+            match self
+                .call_method(
+                    "audio.search",
+                    &[
+                        ("q", query.to_string()),
+                        ("sort", "2".into()),
+                        ("count", "50".into()),
+                    ],
+                )
+                .await
+            {
+                Ok(res) => {
+                    if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                        push_items(items, false, &mut candidates, &mut seen);
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+            if let Ok(res) = self
+                .call_method(
+                    "audio.getRecommendations",
+                    &[("count", "40".into()), ("shuffle", "1".into())],
+                )
+                .await
+            {
+                if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                    push_items(items, false, &mut candidates, &mut seen);
+                }
+            }
+        }
+        // 6. Familiarity-only modes
+        else if fam == "familiar" {
+            handled_primary = true;
+            match self.call_method("audio.get", &[("count", "120".into())]).await {
+                Ok(res) => {
+                    if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                        push_items(items, true, &mut candidates, &mut seen);
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+            if let Ok(res) = self
+                .call_method(
+                    "audio.getRecommendations",
+                    &[("count", "40".into()), ("shuffle", "1".into())],
+                )
+                .await
+            {
+                if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                    push_items(items, false, &mut candidates, &mut seen);
+                }
+            }
+        } else if fam == "new" {
+            handled_primary = true;
+            match self
+                .call_method(
+                    "audio.getPopular",
+                    &[("only_eng", only_eng.into()), ("count", "80".into())],
+                )
+                .await
+            {
+                Ok(res) => {
+                    if let Some(items) = res.as_array() {
+                        push_items(items, false, &mut candidates, &mut seen);
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+            if let Ok(res) = self
+                .call_method(
+                    "audio.search",
+                    &[
+                        ("q", "новинки 2026".into()),
+                        ("sort", "2".into()),
+                        ("count", "40".into()),
+                    ],
+                )
+                .await
+            {
+                if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                    push_items(items, false, &mut candidates, &mut seen);
+                }
+            }
+            if let Ok(res) = self
+                .call_method(
+                    "audio.getRecommendations",
+                    &[("count", "40".into()), ("shuffle", "1".into())],
+                )
+                .await
+            {
+                if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                    push_items(items, false, &mut candidates, &mut seen);
+                }
+            }
+        }
+
+        // 7. Default personal VK Mix / Моя волна
+        if !handled_primary {
+            let mut params = vec![("count", "100".to_string()), ("shuffle", "1".into())];
+            if let Some(uid) = my_uid {
+                params.push(("user_id", uid.to_string()));
+            }
+            match self.call_method("audio.getRecommendations", &params).await {
+                Ok(res) => {
+                    if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                        push_items(items, false, &mut candidates, &mut seen);
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+
+        // Fallback if very few tracks came back
+        if candidates.len() < 15 {
+            if let Ok(res) = self
+                .call_method(
+                    "audio.getPopular",
+                    &[("only_eng", only_eng.into()), ("count", "60".into())],
+                )
+                .await
+            {
+                if let Some(items) = res.as_array() {
+                    push_items(items, false, &mut candidates, &mut seen);
+                }
+            }
+        }
+
+        // Language post-filter (non-destructive if fewer than 8 matches)
+        if lang == "ru" {
+            let filtered: Vec<VkTrack> = candidates
+                .iter()
+                .filter(|t| has_cyrillic(&t.title) || has_cyrillic(&t.artist))
+                .cloned()
+                .collect();
+            if filtered.len() >= 8 {
+                candidates = filtered;
+            }
+        } else if lang == "foreign" {
+            let filtered: Vec<VkTrack> = candidates
+                .iter()
+                .filter(|t| !has_cyrillic(&t.title) && !has_cyrillic(&t.artist))
+                .cloned()
+                .collect();
+            if filtered.len() >= 8 {
+                candidates = filtered;
+            }
+        }
+
+        // Preserve interleaved order for artist mixes; shuffle all other mixes
+        if seed_artist.is_none() {
+            let mut rng = rand::thread_rng();
+            candidates.shuffle(&mut rng);
+        }
+        candidates.truncate(50);
+
+        let len = candidates.len() as i64;
+        let error = if candidates.is_empty() {
+            first_err.or_else(|| Some("Не удалось подобрать треки для волны".to_string()))
+        } else {
+            None
+        };
+        VkSectionResult {
+            tracks: candidates,
+            playlists: Vec::new(),
+            next_offset: len,
+            has_more: true,
+            error,
+        }
+    }
+
     pub async fn get_artist_profile(&self, artist_name: &str, artist_id: Option<&str>) -> VkArtistProfile {
         let clean_name = artist_name.trim().to_string();
         let norm_lower = clean_name.to_lowercase();
@@ -1712,6 +2266,10 @@ impl VkApiClient {
                         t.cover_url.clone()
                     },
                     total_count: 0,
+                    main_color: None,
+                    can_edit: None,
+                    year: None,
+                    album_type: Some("album".to_string()),
                 });
             }
         }
@@ -1768,6 +2326,32 @@ impl VkApiClient {
     }
 
     pub async fn resolve_raw_audio(&self, track: &VkTrack, force_refresh: bool) -> ResolvedAudio {
+        if track.is_radio.unwrap_or(false) || track.key.starts_with("radio_") {
+            let raw_url = if track.url.starts_with("http://127.0.0.1:") {
+                crate::media_proxy::unwrap_proxy_url(&track.url).unwrap_or_else(|| track.url.clone())
+            } else {
+                track.url.clone()
+            };
+            if raw_url.is_empty() {
+                return ResolvedAudio {
+                    ok: false,
+                    error: Some("У радиостанции нет ссылки на поток".to_string()),
+                    ..Default::default()
+                };
+            }
+            return ResolvedAudio {
+                ok: true,
+                is_hls: Some(is_hls_url(&raw_url)),
+                url: Some(raw_url),
+                title: Some(track.title.clone()),
+                artist: Some(track.artist.clone()),
+                cover_url: Some(track.cover_url.clone()),
+                lyrics_url: None,
+                is_replaced: Some(false),
+                error: None,
+            };
+        }
+
         if let Some(ref lp) = track.local_path {
             if !lp.is_empty() && Path::new(lp).exists() {
                 return ResolvedAudio {
@@ -1868,7 +2452,7 @@ impl VkApiClient {
         res
     }
 
-    pub async fn add_track(&self, track: &VkTrack) -> Result<(), String> {
+    pub async fn add_track(&self, track: &VkTrack) -> Result<Option<i64>, String> {
         let mut params = vec![
             ("audio_id", track.audio_id.to_string()),
             ("owner_id", track.owner_id.to_string()),
@@ -1878,7 +2462,9 @@ impl VkApiClient {
                 params.push(("access_key", ak.clone()));
             }
         }
-        self.call_method("audio.add", &params).await.map(|_| ())
+        self.call_method("audio.add", &params)
+            .await
+            .map(|v| v.as_i64())
     }
 
     pub async fn delete_track(&self, track: &VkTrack) -> Result<(), String> {
@@ -1891,6 +2477,253 @@ impl VkApiClient {
         )
         .await
         .map(|_| ())
+    }
+
+    pub async fn add_to_playlist(
+        &self,
+        playlist_id: i64,
+        owner_id: i64,
+        track: &VkTrack,
+    ) -> Result<(), String> {
+        let audio_ref = match track.access_key {
+            Some(ref ak) if !ak.trim().is_empty() => {
+                format!("{}_{}_{}", track.owner_id, track.audio_id, ak.trim())
+            }
+            _ => format!("{}_{}", track.owner_id, track.audio_id),
+        };
+        self.call_method_v(
+            "audio.addToPlaylist",
+            &[
+                ("owner_id", owner_id.to_string()),
+                ("playlist_id", playlist_id.to_string()),
+                ("audio_ids", audio_ref),
+            ],
+            "5.199",
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn create_playlist(
+        &self,
+        title: &str,
+        track: Option<&VkTrack>,
+    ) -> Result<VkPlaylist, String> {
+        let clean_title = title.trim();
+        if clean_title.is_empty() {
+            return Err("Введите название плейлиста".to_string());
+        }
+        let uid = self
+            .saved
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.user_id))
+            .ok_or_else(|| "Требуется вход в VK".to_string())?;
+        let resp = self
+            .call_method_v(
+                "audio.createPlaylist",
+                &[("owner_id", uid.to_string()), ("title", clean_title.to_string())],
+                "5.199",
+            )
+            .await?;
+        let mut pl = self.map_playlist(&resp);
+        if pl.playlist_id == 0 {
+            return Err("VK не вернул созданный плейлист".to_string());
+        }
+        if pl.owner_id == 0 {
+            pl.owner_id = uid;
+            pl.key = format!("{}_{}", pl.owner_id, pl.playlist_id);
+        }
+        pl.can_edit = Some(true);
+        if let Some(t) = track {
+            if !t.is_radio.unwrap_or(false)
+                && t.local_path.is_none()
+                && self.add_to_playlist(pl.playlist_id, pl.owner_id, t).await.is_ok()
+            {
+                pl.total_count = pl.total_count.max(1);
+            }
+        }
+        Ok(pl)
+    }
+
+    pub async fn follow_playlist(
+        &self,
+        owner_id: i64,
+        playlist_id: i64,
+        access_key: &str,
+    ) -> Result<(), String> {
+        let mut params = vec![
+            ("owner_id", owner_id.to_string()),
+            ("playlist_id", playlist_id.to_string()),
+        ];
+        if !access_key.trim().is_empty() {
+            params.push(("access_key", access_key.trim().to_string()));
+        }
+        self.call_method_v("audio.followPlaylist", &params, "5.199")
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn delete_playlist(&self, owner_id: i64, playlist_id: i64) -> Result<(), String> {
+        self.call_method_v(
+            "audio.deletePlaylist",
+            &[
+                ("owner_id", owner_id.to_string()),
+                ("playlist_id", playlist_id.to_string()),
+            ],
+            "5.199",
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn set_broadcast(&self, audio_key: Option<&str>) -> Result<(), String> {
+        let val = audio_key.unwrap_or("").trim().to_string();
+        self.call_method_v("audio.setBroadcast", &[("audio", val)], "5.199")
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn search_music_video(
+        &self,
+        artist: &str,
+        title: &str,
+        duration_sec: u64,
+    ) -> crate::types::VkVideoSearchResult {
+        let primary_artist = clean_video_primary_artist(artist);
+        let clean_title = clean_video_title(title);
+        if clean_title.is_empty() {
+            return crate::types::VkVideoSearchResult::default();
+        }
+        let q1 = format!("{primary_artist} {clean_title}").trim().to_string();
+        let mut collected: Vec<serde_json::Value> = Vec::new();
+        let mut seen_ids: std::collections::HashSet<(i64, i64)> = std::collections::HashSet::new();
+        let mut last_err: Option<String> = None;
+
+        let push_items = |res: &serde_json::Value,
+                          collected: &mut Vec<serde_json::Value>,
+                          seen_ids: &mut std::collections::HashSet<(i64, i64)>| {
+            if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                for item in items {
+                    let oid = item.get("owner_id").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let vid = item.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                    if vid == 0 {
+                        continue;
+                    }
+                    if seen_ids.insert((oid, vid)) {
+                        collected.push(item.clone());
+                    }
+                }
+            }
+        };
+
+        // CRITICAL: Never pass filters=mp4 — VK video.search returns 0 items with it!
+        match self
+            .call_method_v(
+                "video.search",
+                &[
+                    ("q", q1.clone()),
+                    ("count", "15".into()),
+                    ("sort", "2".into()),
+                ],
+                "5.199",
+            )
+            .await
+        {
+            Ok(res) => push_items(&res, &mut collected, &mut seen_ids),
+            Err(e) => last_err = Some(e),
+        }
+
+        let mut scored = filter_and_score_music_videos(&collected, artist, title, duration_sec);
+        if scored.len() < 2 {
+            let suffix = if has_cyrillic(&q1) {
+                "клип"
+            } else {
+                "official video"
+            };
+            let q2 = format!("{q1} {suffix}");
+            if let Ok(res) = self
+                .call_method_v(
+                    "video.search",
+                    &[
+                        ("q", q2),
+                        ("count", "15".into()),
+                        ("sort", "2".into()),
+                    ],
+                    "5.199",
+                )
+                .await
+            {
+                push_items(&res, &mut collected, &mut seen_ids);
+                scored = filter_and_score_music_videos(&collected, artist, title, duration_sec);
+            }
+        }
+
+        crate::types::VkVideoSearchResult {
+            clips: scored,
+            error: if last_err.is_some() && collected.is_empty() {
+                last_err
+            } else {
+                None
+            },
+        }
+    }
+
+    pub async fn search_artists(&self, query: &str) -> Vec<crate::types::VkArtistSummary> {
+        let clean = query.trim();
+        if clean.len() < 2 {
+            return Vec::new();
+        }
+        let Ok(res) = self
+            .call_method(
+                "audio.searchArtists",
+                &[("q", clean.to_string()), ("count", "5".into())],
+            )
+            .await
+        else {
+            return Vec::new();
+        };
+        let Some(items) = res.get("items").and_then(|v| v.as_array()) else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .take(4)
+            .filter_map(|a| {
+                let name = a
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?
+                    .to_string();
+                let id = a
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let mut photo_url = String::new();
+                if let Some(arr) = a.get("photo").and_then(|v| v.as_array()) {
+                    let mut best_w = -1i64;
+                    for p in arr {
+                        let w = p.get("width").and_then(|v| v.as_i64()).unwrap_or(0);
+                        if let Some(u) = p.get("url").and_then(|v| v.as_str()) {
+                            if w >= best_w {
+                                best_w = w;
+                                photo_url = u.to_string();
+                            }
+                        }
+                    }
+                }
+                if photo_url.is_empty() {
+                    photo_url = pick_largest_photo(Some(a));
+                }
+                Some(crate::types::VkArtistSummary {
+                    id,
+                    name,
+                    photo_url,
+                })
+            })
+            .collect()
     }
 
     pub async fn get_vk_lyrics(&self, lyrics_id: Option<i64>) -> VkLyricsResult {
@@ -1910,5 +2743,1407 @@ impl VkApiClient {
             }
         }
         VkLyricsResult::default()
+    }
+
+    fn parse_catalog_blocks(&self, resp: &Value, raw_blocks: &[Value]) -> Vec<VkCatalogBlock> {
+        let mut audios_map: HashMap<String, VkTrack> = HashMap::new();
+        if let Some(arr) = resp.get("audios").and_then(|v| v.as_array()) {
+            for raw in arr {
+                let t = self.map_track(raw, false);
+                if !t.key.is_empty() {
+                    audios_map.insert(t.key.clone(), t);
+                }
+            }
+        }
+
+        let mut playlists_map: HashMap<String, VkPlaylist> = HashMap::new();
+        if let Some(arr) = resp.get("playlists").and_then(|v| v.as_array()) {
+            for raw in arr {
+                let p = self.map_playlist(raw);
+                if !p.key.is_empty() {
+                    playlists_map.insert(p.key.clone(), p);
+                }
+            }
+        }
+
+        let mut owners_map: HashMap<i64, (String, String)> = HashMap::new();
+        if let Some(arr) = resp.get("profiles").and_then(|v| v.as_array()) {
+            for u in arr {
+                if let Some(id) = u.get("id").and_then(|v| v.as_i64()) {
+                    let first = u.get("first_name").and_then(|v| v.as_str()).unwrap_or("");
+                    let last = u.get("last_name").and_then(|v| v.as_str()).unwrap_or("");
+                    let name = format!("{first} {last}").trim().to_string();
+                    let photo = u
+                        .get("photo_100")
+                        .or_else(|| u.get("photo_50"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    owners_map.insert(id, (name, photo));
+                }
+            }
+        }
+        if let Some(arr) = resp.get("groups").and_then(|v| v.as_array()) {
+            for g in arr {
+                if let Some(id) = g.get("id").and_then(|v| v.as_i64()) {
+                    let name = g
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let photo = g
+                        .get("photo_100")
+                        .or_else(|| g.get("photo_50"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    owners_map.insert(-id, (name, photo));
+                }
+            }
+        }
+
+        let mut rec_meta_map: HashMap<String, Value> = HashMap::new();
+        if let Some(arr) = resp.get("recommended_playlists").and_then(|v| v.as_array()) {
+            for raw in arr {
+                let oid = raw.get("owner_id").and_then(|v| v.as_i64()).unwrap_or(0);
+                let id = raw.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                rec_meta_map.insert(format!("{oid}_{id}"), raw.clone());
+            }
+        }
+
+        let mut podcasts_map: HashMap<String, (String, String, String, i64, i64)> = HashMap::new();
+        if let Some(arr) = resp.get("podcasts").and_then(|v| v.as_array()) {
+            for raw in arr {
+                let oid = raw.get("owner_id").and_then(|v| v.as_i64()).unwrap_or(0);
+                let id = raw.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                let title = raw
+                    .get("podcast_title")
+                    .or_else(|| raw.get("title"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Подкаст")
+                    .replace('\u{00a0}', " ");
+                let author = raw
+                    .get("subtitle")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .replace('\u{00a0}', " ");
+                let mut cover = String::new();
+                if let Some(sizes) = raw
+                    .get("thumbs")
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|t| t.get("sizes"))
+                    .and_then(|v| v.as_array())
+                {
+                    let mut best_w = -1i64;
+                    for s in sizes {
+                        let w = s.get("width").and_then(|v| v.as_i64()).unwrap_or(0);
+                        if let Some(src) = s.get("src").and_then(|v| v.as_str()) {
+                            if w >= best_w {
+                                best_w = w;
+                                cover = src.to_string();
+                            }
+                        }
+                    }
+                }
+                podcasts_map.insert(format!("{oid}_{id}"), (title, author, cover, oid, id));
+            }
+        }
+
+        let mut podcast_episodes_map: HashMap<String, VkTrack> = HashMap::new();
+        if let Some(arr) = resp.get("podcast_episodes").and_then(|v| v.as_array()) {
+            for raw in arr {
+                let mut t = self.map_track(raw, false);
+                if t.cover_url.is_empty() {
+                    let mut best = String::new();
+                    let mut best_w = -1i64;
+                    if let Some(sizes) = raw
+                        .get("podcast_info")
+                        .and_then(|p| p.get("cover"))
+                        .and_then(|c| c.get("sizes"))
+                        .and_then(|v| v.as_array())
+                    {
+                        for s in sizes {
+                            let w = s.get("width").and_then(|v| v.as_i64()).unwrap_or(0);
+                            if let Some(u) = s.get("url").and_then(|v| v.as_str()) {
+                                if w >= best_w {
+                                    best_w = w;
+                                    best = u.to_string();
+                                }
+                            }
+                        }
+                    }
+                    t.cover_url = best;
+                }
+                if !t.key.is_empty() {
+                    podcast_episodes_map.insert(t.key.clone(), t);
+                }
+            }
+        }
+
+        let mut audiobooks_map: HashMap<String, VkPlaylist> = HashMap::new();
+        if let Some(arr) = resp.get("audio_books").and_then(|v| v.as_array()) {
+            for raw in arr {
+                let id = raw.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                if id == 0 {
+                    continue;
+                }
+                let title = raw
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Аудиокнига")
+                    .replace('\u{00a0}', " ");
+                let author_name = raw
+                    .get("authors")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.get("name").and_then(|v| v.as_str()))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                let genre = raw
+                    .get("main_genre")
+                    .and_then(|g| g.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let dur_sec = raw.get("duration").and_then(|v| v.as_i64()).unwrap_or(0);
+                let dur_str = if dur_sec > 0 {
+                    format_duration_ru(dur_sec)
+                } else {
+                    String::new()
+                };
+                let subtitle = match (!genre.is_empty(), !dur_str.is_empty()) {
+                    (true, true) => Some(format!("{genre} · {dur_str}")),
+                    (true, false) => Some(genre.to_string()),
+                    (false, true) => Some(dur_str),
+                    (false, false) => None,
+                };
+                let mut cover_url = String::new();
+                if let Some(covers) = raw.get("cover").and_then(|v| v.as_array()) {
+                    let mut best_w = -1i64;
+                    for c in covers {
+                        let w = c.get("width").and_then(|v| v.as_i64()).unwrap_or(0);
+                        if let Some(u) = c.get("url").and_then(|v| v.as_str()) {
+                            if w >= best_w {
+                                best_w = w;
+                                cover_url = u.to_string();
+                            }
+                        }
+                    }
+                }
+                audiobooks_map.insert(
+                    id.to_string(),
+                    VkPlaylist {
+                        key: format!("audiobook_{id}"),
+                        owner_id: 0,
+                        playlist_id: id,
+                        access_hash: String::new(),
+                        title,
+                        subtitle,
+                        author_name,
+                        cover_url,
+                        total_count: 0,
+                        main_color: None,
+                        can_edit: Some(false),
+                        year: None,
+                        album_type: Some("audiobook".to_string()),
+                    },
+                );
+            }
+        }
+
+        let mut radio_map: HashMap<String, VkTrack> = HashMap::new();
+        let mut radio_order: Vec<VkTrack> = Vec::new();
+        if let Some(arr) = resp.get("radio_stations").and_then(|v| v.as_array()) {
+            for raw in arr {
+                if raw.get("is_enabled").and_then(|v| v.as_bool()) == Some(false) {
+                    continue;
+                }
+                let id = raw.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                let stream_url = raw
+                    .get("stream_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if id == 0 || stream_url.is_empty() {
+                    continue;
+                }
+                let name = raw
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Радио")
+                    .replace('\u{00a0}', " ");
+                let cover = raw
+                    .get("logo_url")
+                    .or_else(|| raw.get("logo_png_url"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let bg_color = raw
+                    .get("background_color")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from);
+                let track = VkTrack {
+                    key: format!("radio_{id}"),
+                    owner_id: -9999,
+                    audio_id: id,
+                    title: name,
+                    subtitle: bg_color,
+                    artist: "Онлайн-радио".to_string(),
+                    artists: None,
+                    album: None,
+                    duration: 0.0,
+                    cover_url: cover,
+                    url: self.proxy.resolve_media_url(&stream_url),
+                    access_key: None,
+                    lyrics_id: None,
+                    lyrics_url: None,
+                    is_replaced: false,
+                    is_restricted: false,
+                    is_in_library: Some(false),
+                    local_path: None,
+                    file_size_bytes: None,
+                    is_radio: Some(true),
+                };
+                radio_map.insert(id.to_string(), track.clone());
+                radio_order.push(track);
+            }
+        }
+
+        let mut blocks_out = Vec::new();
+        let mut pending_title = String::new();
+        let mut pending_subtitle: Option<String> = None;
+
+        for blk in raw_blocks {
+            let dtype = blk.get("data_type").and_then(|v| v.as_str()).unwrap_or("");
+            let layout_obj = blk.get("layout");
+            let layout = layout_obj
+                .and_then(|l| l.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+
+            if layout == "header" || layout == "header_extended" {
+                let t = layout_obj
+                    .and_then(|l| l.get("title"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .replace('\u{00a0}', " ")
+                    .trim()
+                    .to_string();
+                let sub = layout_obj
+                    .and_then(|l| l.get("subtitle"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.replace('\u{00a0}', " ").trim().to_string())
+                    .filter(|s| !s.is_empty());
+                if !t.is_empty() {
+                    pending_title = t;
+                    pending_subtitle = sub;
+                }
+                continue;
+            }
+
+            if dtype == "catalog_banners" || layout == "separator" || dtype == "action" {
+                continue;
+            }
+
+            let blk_id = blk
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+
+            if dtype == "music_audios" {
+                let mut tracks = Vec::new();
+                if let Some(ids) = blk.get("audios_ids").and_then(|v| v.as_array()) {
+                    for id_v in ids {
+                        if let Some(raw_id) = id_v.as_str() {
+                            let norm = normalize_entity_id(raw_id);
+                            if let Some(t) = audios_map.get(&norm) {
+                                tracks.push(t.clone());
+                            }
+                        }
+                    }
+                }
+                if !tracks.is_empty() {
+                    blocks_out.push(VkCatalogBlock {
+                        id: blk_id,
+                        title: std::mem::take(&mut pending_title),
+                        subtitle: pending_subtitle.take(),
+                        data_type: "audios".to_string(),
+                        layout,
+                        tracks,
+                        playlists: Vec::new(),
+                        recommended_playlists: Vec::new(),
+                    });
+                }
+            } else if dtype == "music_playlists" {
+                let mut playlists = Vec::new();
+                if let Some(ids) = blk.get("playlists_ids").and_then(|v| v.as_array()) {
+                    for id_v in ids {
+                        if let Some(raw_id) = id_v.as_str() {
+                            let norm = normalize_entity_id(raw_id);
+                            if let Some(p) = playlists_map.get(&norm) {
+                                playlists.push(p.clone());
+                            }
+                        }
+                    }
+                }
+                if !playlists.is_empty() {
+                    blocks_out.push(VkCatalogBlock {
+                        id: blk_id,
+                        title: std::mem::take(&mut pending_title),
+                        subtitle: pending_subtitle.take(),
+                        data_type: "playlists".to_string(),
+                        layout,
+                        tracks: Vec::new(),
+                        playlists,
+                        recommended_playlists: Vec::new(),
+                    });
+                }
+            } else if dtype == "music_recommended_playlists" {
+                let mut rec_list = Vec::new();
+                if let Some(ids) = blk.get("playlists_ids").and_then(|v| v.as_array()) {
+                    for id_v in ids {
+                        let Some(raw_id) = id_v.as_str() else { continue };
+                        let norm = normalize_entity_id(raw_id);
+                        let Some(pl) = playlists_map.get(&norm) else { continue };
+                        let meta = rec_meta_map.get(&norm);
+                        let percentage = meta
+                            .and_then(|m| m.get("percentage"))
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0);
+                        let percentage_title = meta
+                            .and_then(|m| m.get("percentage_title"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("совпадение с вашим вкусом")
+                            .replace('\u{00a0}', " ");
+                        let color = meta
+                            .and_then(|m| m.get("color"))
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .or(pl.main_color.as_deref())
+                            .unwrap_or("#2b6cb0")
+                            .to_string();
+                        let cover_url = meta
+                            .and_then(|m| m.get("cover"))
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&pl.cover_url)
+                            .to_string();
+                        let (owner_name, owner_photo) = owners_map
+                            .get(&pl.owner_id)
+                            .cloned()
+                            .unwrap_or_else(|| (pl.author_name.clone(), String::new()));
+                        let mut preview_tracks = Vec::new();
+                        if let Some(aud_ids) = meta
+                            .and_then(|m| m.get("audios"))
+                            .and_then(|v| v.as_array())
+                        {
+                            for aid_v in aud_ids.iter().take(3) {
+                                if let Some(aid_s) = aid_v.as_str() {
+                                    let anorm = normalize_entity_id(aid_s);
+                                    if let Some(t) = audios_map.get(&anorm) {
+                                        preview_tracks.push(t.clone());
+                                    }
+                                }
+                            }
+                        }
+                        rec_list.push(VkCatalogRecommendedPlaylist {
+                            playlist: pl.clone(),
+                            percentage,
+                            percentage_title,
+                            color,
+                            cover_url,
+                            owner_name,
+                            owner_photo,
+                            tracks: preview_tracks,
+                        });
+                    }
+                }
+                if !rec_list.is_empty() {
+                    blocks_out.push(VkCatalogBlock {
+                        id: blk_id,
+                        title: std::mem::take(&mut pending_title),
+                        subtitle: pending_subtitle.take(),
+                        data_type: "recommended_playlists".to_string(),
+                        layout,
+                        tracks: Vec::new(),
+                        playlists: Vec::new(),
+                        recommended_playlists: rec_list,
+                    });
+                }
+            } else if dtype == "audio_content_cards" {
+                let mut podcast_pls = Vec::new();
+                if let Some(cards) = resp.get("audio_content_cards").and_then(|v| v.as_array()) {
+                    for card in cards {
+                        let etype = card.get("entity_type").and_then(|v| v.as_str()).unwrap_or("");
+                        if etype != "podcasts" {
+                            continue;
+                        }
+                        let eid = json_id_to_string(card.get("entity_id"));
+                        let eoid = json_id_to_string(card.get("entity_owner_id"));
+                        let key = format!("{eoid}_{eid}");
+                        let note = card
+                            .get("editor_annotation")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.replace('\u{00a0}', " ").trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        if let Some((title, author, cover, oid, id)) = podcasts_map.get(&key) {
+                            podcast_pls.push(VkPlaylist {
+                                key: key.clone(),
+                                owner_id: *oid,
+                                playlist_id: *id,
+                                access_hash: String::new(),
+                                title: title.clone(),
+                                subtitle: note,
+                                author_name: author.clone(),
+                                cover_url: cover.clone(),
+                                total_count: 0,
+                                main_color: None,
+                                can_edit: Some(false),
+                                year: None,
+                                album_type: Some("podcast".to_string()),
+                            });
+                        }
+                    }
+                }
+                if !podcast_pls.is_empty() {
+                    blocks_out.push(VkCatalogBlock {
+                        id: blk_id,
+                        title: std::mem::take(&mut pending_title),
+                        subtitle: pending_subtitle.take(),
+                        data_type: "playlists".to_string(),
+                        layout: "podcast_cards".to_string(),
+                        tracks: Vec::new(),
+                        playlists: podcast_pls,
+                        recommended_playlists: Vec::new(),
+                    });
+                }
+            } else if dtype == "podcasts" {
+                let mut podcast_pls = Vec::new();
+                if let Some(ids) = blk.get("podcast_items_ids").and_then(|v| v.as_array()) {
+                    for id_v in ids {
+                        if let Some(raw_id) = id_v.as_str() {
+                            if let Some((title, author, cover, oid, id)) = podcasts_map.get(raw_id) {
+                                podcast_pls.push(VkPlaylist {
+                                    key: raw_id.to_string(),
+                                    owner_id: *oid,
+                                    playlist_id: *id,
+                                    access_hash: String::new(),
+                                    title: title.clone(),
+                                    subtitle: if author.is_empty() { None } else { Some(author.clone()) },
+                                    author_name: author.clone(),
+                                    cover_url: cover.clone(),
+                                    total_count: 0,
+                                    main_color: None,
+                                    can_edit: Some(false),
+                                    year: None,
+                                    album_type: Some("podcast".to_string()),
+                                });
+                            }
+                        }
+                    }
+                }
+                if !podcast_pls.is_empty() {
+                    blocks_out.push(VkCatalogBlock {
+                        id: blk_id,
+                        title: if pending_title.is_empty() {
+                            "Подкасты".to_string()
+                        } else {
+                            std::mem::take(&mut pending_title)
+                        },
+                        subtitle: pending_subtitle.take(),
+                        data_type: "playlists".to_string(),
+                        layout: "podcast_cards".to_string(),
+                        tracks: Vec::new(),
+                        playlists: podcast_pls,
+                        recommended_playlists: Vec::new(),
+                    });
+                }
+            } else if dtype == "podcast_episodes" {
+                let mut eps = Vec::new();
+                if let Some(ids) = blk.get("podcast_episodes_ids").and_then(|v| v.as_array()) {
+                    for id_v in ids {
+                        if let Some(raw_id) = id_v.as_str() {
+                            let norm = normalize_entity_id(raw_id);
+                            if let Some(t) = podcast_episodes_map.get(&norm) {
+                                eps.push(t.clone());
+                            }
+                        }
+                    }
+                }
+                if !eps.is_empty() {
+                    blocks_out.push(VkCatalogBlock {
+                        id: blk_id,
+                        title: if pending_title.is_empty() {
+                            "Выпуски подкастов".to_string()
+                        } else {
+                            std::mem::take(&mut pending_title)
+                        },
+                        subtitle: pending_subtitle.take(),
+                        data_type: "audios".to_string(),
+                        layout: "podcast_episodes".to_string(),
+                        tracks: eps,
+                        playlists: Vec::new(),
+                        recommended_playlists: Vec::new(),
+                    });
+                }
+            } else if dtype == "audio_books" {
+                let mut books = Vec::new();
+                if let Some(ids) = blk.get("audio_book_ids").and_then(|v| v.as_array()) {
+                    for id_v in ids {
+                        let sid = json_id_to_string(Some(id_v));
+                        if let Some(b) = audiobooks_map.get(&sid) {
+                            books.push(b.clone());
+                        }
+                    }
+                }
+                if !books.is_empty() {
+                    blocks_out.push(VkCatalogBlock {
+                        id: blk_id,
+                        title: if pending_title.is_empty() {
+                            "Аудиокниги".to_string()
+                        } else {
+                            std::mem::take(&mut pending_title)
+                        },
+                        subtitle: pending_subtitle.take(),
+                        data_type: "playlists".to_string(),
+                        layout: "audiobooks".to_string(),
+                        tracks: Vec::new(),
+                        playlists: books,
+                        recommended_playlists: Vec::new(),
+                    });
+                }
+            } else if dtype == "radiostations" {
+                let mut stations = Vec::new();
+                if let Some(ids) = blk.get("radio_stations_ids").and_then(|v| v.as_array()) {
+                    for id_v in ids {
+                        let sid = json_id_to_string(Some(id_v));
+                        if let Some(st) = radio_map.get(&sid) {
+                            stations.push(st.clone());
+                        }
+                    }
+                }
+                if stations.is_empty() && !radio_order.is_empty() {
+                    stations = radio_order.clone();
+                }
+                if !stations.is_empty() {
+                    blocks_out.push(VkCatalogBlock {
+                        id: blk_id,
+                        title: if pending_title.is_empty() {
+                            "Радиостанции".to_string()
+                        } else {
+                            std::mem::take(&mut pending_title)
+                        },
+                        subtitle: pending_subtitle.take(),
+                        data_type: "audios".to_string(),
+                        layout: "radio_stations".to_string(),
+                        tracks: stations,
+                        playlists: Vec::new(),
+                        recommended_playlists: Vec::new(),
+                    });
+                }
+            }
+        }
+
+        blocks_out
+    }
+
+    pub async fn get_catalog(&self, section_id: Option<&str>) -> VkCatalogResult {
+        if let Some(sid) = section_id.map(str::trim).filter(|s| !s.is_empty()) {
+            match self
+                .call_method_v(
+                    "catalog.getSection",
+                    &[("section_id", sid.to_string()), ("need_blocks", "1".into())],
+                    "5.199",
+                )
+                .await
+            {
+                Ok(resp) => {
+                    let raw_blocks = resp
+                        .get("section")
+                        .and_then(|s| s.get("blocks"))
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let blocks = self.parse_catalog_blocks(&resp, &raw_blocks);
+                    return VkCatalogResult {
+                        sections: Vec::new(),
+                        active_section_id: sid.to_string(),
+                        submixes: Vec::new(),
+                        blocks,
+                        error: None,
+                    };
+                }
+                Err(e) => {
+                    return VkCatalogResult {
+                        error: Some(e),
+                        ..Default::default()
+                    };
+                }
+            }
+        }
+
+        let Some(uid) = self.saved.read().ok().and_then(|g| g.as_ref().map(|s| s.user_id)) else {
+            return VkCatalogResult {
+                error: Some("Требуется вход в VK".to_string()),
+                ..Default::default()
+            };
+        };
+        match self
+            .call_method_v(
+                "catalog.getAudio",
+                &[("need_blocks", "1".into()), ("owner_id", uid.to_string())],
+                "5.199",
+            )
+            .await
+        {
+            Ok(resp) => {
+                let raw_sections = resp
+                    .get("catalog")
+                    .and_then(|c| c.get("sections"))
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let sections: Vec<VkCatalogSectionMeta> = raw_sections
+                    .iter()
+                    .filter_map(|s| {
+                        let id = s.get("id").and_then(|v| v.as_str())?;
+                        let title = s
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .replace('\u{00a0}', " ");
+                        Some(VkCatalogSectionMeta {
+                            id: id.to_string(),
+                            title,
+                        })
+                    })
+                    .collect();
+                let first_sec = raw_sections
+                    .iter()
+                    .find(|s| {
+                        s.get("title")
+                            .and_then(|v| v.as_str())
+                            .map(|t| t.trim().eq_ignore_ascii_case("главная") || t.to_lowercase().contains("главная"))
+                            .unwrap_or(false)
+                    })
+                    .or_else(|| raw_sections.first());
+                let active_section_id = first_sec
+                    .and_then(|s| s.get("id").and_then(|v| v.as_str()))
+                    .unwrap_or("")
+                    .to_string();
+                let raw_blocks = first_sec
+                    .and_then(|s| s.get("blocks"))
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let submixes = parse_submixes(&raw_blocks);
+                let mut blocks = self.parse_catalog_blocks(&resp, &raw_blocks);
+                // Ensure VK's personal "Для вас" playlist (-21) appears first in "Собрано алгоритмами"
+                if let Some(algo_blk) = blocks
+                    .iter_mut()
+                    .find(|b| b.data_type == "playlists" && b.layout == "recomms_slider")
+                {
+                    if !algo_blk.playlists.iter().any(|p| p.playlist_id == -21) {
+                        if let Ok(for_you_raw) = self
+                            .call_method_v(
+                                "audio.getPlaylistById",
+                                &[("owner_id", uid.to_string()), ("playlist_id", "-21".into())],
+                                "5.199",
+                            )
+                            .await
+                        {
+                            let mut pl = self.map_playlist(&for_you_raw);
+                            if pl.playlist_id != 0 {
+                                if pl.main_color.is_none() {
+                                    pl.main_color = Some("#0077FF".to_string());
+                                }
+                                if pl.author_name.is_empty() && pl.subtitle.is_none() {
+                                    pl.subtitle = Some("Персональная подборка VK".to_string());
+                                }
+                                algo_blk.playlists.insert(0, pl);
+                            }
+                        }
+                    }
+                }
+                VkCatalogResult {
+                    sections,
+                    active_section_id,
+                    submixes,
+                    blocks,
+                    error: None,
+                }
+            }
+            Err(e) => VkCatalogResult {
+                error: Some(e),
+                ..Default::default()
+            },
+        }
+    }
+
+    pub async fn get_stream_mix_settings(&self) -> VkMixSettingsResult {
+        match self
+            .call_method_v("audio.getStreamMixSettings", &[("mix_id", "common".into())], "5.199")
+            .await
+        {
+            Ok(resp) => {
+                let st = resp.get("settings").unwrap_or(&resp);
+                let title = st
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Настроить VK Микс")
+                    .replace('\u{00a0}', " ");
+                let categories = st
+                    .get("mix_categories")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|c| {
+                                let id = c.get("id").and_then(|v| v.as_str())?.to_string();
+                                let ctitle = c
+                                    .get("title")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .replace('\u{00a0}', " ");
+                                let ctype = c
+                                    .get("type")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let options = c
+                                    .get("options")
+                                    .and_then(|v| v.as_array())
+                                    .map(|oarr| {
+                                        oarr.iter()
+                                            .filter_map(|o| {
+                                                let oid = o.get("id").and_then(|v| v.as_str())?.to_string();
+                                                let otitle = o
+                                                    .get("title")
+                                                    .and_then(|v| v.as_str())
+                                                    .unwrap_or("")
+                                                    .replace('\u{00a0}', " ");
+                                                let selected = o
+                                                    .get("selected")
+                                                    .and_then(|v| v.as_bool())
+                                                    .unwrap_or(false);
+                                                Some(VkMixOption {
+                                                    id: oid,
+                                                    title: otitle,
+                                                    selected,
+                                                })
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                Some(VkMixCategory {
+                                    id,
+                                    title: ctitle,
+                                    cat_type: ctype,
+                                    options,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                VkMixSettingsResult {
+                    title,
+                    categories,
+                    error: None,
+                }
+            }
+            Err(e) => VkMixSettingsResult {
+                error: Some(e),
+                ..Default::default()
+            },
+        }
+    }
+
+    pub async fn get_stream_mix_audios(
+        &self,
+        settings: Option<HashMap<String, Vec<String>>>,
+        count: usize,
+        mix_id: Option<&str>,
+        entity_id: Option<&str>,
+        exclude_keys: &[String],
+    ) -> VkSectionResult {
+        let active_mix_id = mix_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("common");
+        let active_entity_id = entity_id.map(str::trim).filter(|s| !s.is_empty());
+        let target = count.clamp(6, 30);
+        let settings_json = if active_mix_id == "common" {
+            settings
+                .as_ref()
+                .map(|m| {
+                    let mut clean = serde_json::Map::new();
+                    for (k, v) in m {
+                        let vals: Vec<Value> = v
+                            .iter()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| Value::String(s.trim().to_string()))
+                            .collect();
+                        if !vals.is_empty() {
+                            clean.insert(k.clone(), Value::Array(vals));
+                        }
+                    }
+                    if clean.is_empty() {
+                        String::new()
+                    } else {
+                        Value::Object(clean).to_string()
+                    }
+                })
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        let mut seen: HashSet<String> = exclude_keys.iter().cloned().collect();
+        let mut tracks: Vec<VkTrack> = Vec::new();
+        let mut failed_first = false;
+        let mut empty_streak = 0usize;
+
+        for attempt in 0..12 {
+            if attempt >= 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+            let mut params = vec![("mix_id", active_mix_id.to_string()), ("count", "10".into())];
+            if let Some(eid) = active_entity_id {
+                params.push(("entity_id", eid.to_string()));
+            }
+            if !settings_json.is_empty() {
+                params.push(("settings", settings_json.clone()));
+            }
+            match self
+                .call_method_v("audio.getStreamMixAudios", &params, "5.199")
+                .await
+            {
+                Ok(resp) => {
+                    let items = resp.as_array().cloned().unwrap_or_default();
+                    if items.is_empty() {
+                        break;
+                    }
+                    let mut added_this_round = 0usize;
+                    for raw in items {
+                        let t = self.map_track(&raw, false);
+                        if t.key.is_empty() || !seen.insert(t.key.clone()) {
+                            continue;
+                        }
+                        if t.is_restricted && t.url.is_empty() {
+                            continue;
+                        }
+                        tracks.push(t);
+                        added_this_round += 1;
+                    }
+                    if added_this_round == 0 {
+                        empty_streak += 1;
+                    } else {
+                        empty_streak = 0;
+                    }
+                    if tracks.len() >= target || empty_streak >= 3 {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    if attempt == 0 {
+                        failed_first = true;
+                    }
+                    break;
+                }
+            }
+        }
+
+        if failed_first || (tracks.is_empty() && exclude_keys.is_empty()) {
+            // Automatic fallback (e.g., Kate Mobile tokens that lack StreamMix access)
+            let mut fallback_cfg = WaveConfig::default();
+            if let Some(ref m) = settings {
+                if let Some(v) = m.get("vibes").and_then(|a| a.first()) {
+                    fallback_cfg.mood = match v.as_str() {
+                        "active" => "energetic".to_string(),
+                        other => other.to_string(),
+                    };
+                }
+                if let Some(r) = m.get("recognitions").and_then(|a| a.first()) {
+                    fallback_cfg.familiarity = match r.as_str() {
+                        "known" => "familiar".to_string(),
+                        "unknown" => "unfamiliar".to_string(),
+                        "fresh" => "new".to_string(),
+                        _ => "any".to_string(),
+                    };
+                }
+                if let Some(l) = m.get("langs").and_then(|a| a.first()) {
+                    fallback_cfg.language = match l.as_str() {
+                        "international" => "foreign".to_string(),
+                        other => other.to_string(),
+                    };
+                }
+            }
+            return self.get_wave_tracks(&fallback_cfg, exclude_keys).await;
+        }
+
+        let len = tracks.len() as i64;
+        VkSectionResult {
+            tracks,
+            playlists: Vec::new(),
+            next_offset: len,
+            has_more: true,
+            error: None,
+        }
+    }
+}
+
+fn format_duration_ru(sec: i64) -> String {
+    if sec <= 0 {
+        return String::new();
+    }
+    let hours = sec / 3600;
+    let mins = (sec % 3600) / 60;
+    if hours > 0 && mins > 0 {
+        format!("{hours} ч {mins} мин")
+    } else if hours > 0 {
+        format!("{hours} ч")
+    } else {
+        format!("{} мин", mins.max(1))
+    }
+}
+
+fn json_id_to_string(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn parse_submixes(raw_blocks: &[Value]) -> Vec<VkCatalogSubmix> {
+    let mut out = Vec::new();
+    for blk in raw_blocks {
+        let dtype = blk.get("data_type").and_then(|v| v.as_str()).unwrap_or("");
+        if dtype != "audio_stream_mixes" {
+            continue;
+        }
+        let Some(actions) = blk.get("actions").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for act in actions {
+            let title = act
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .replace('\u{00a0}', " ")
+                .trim()
+                .to_string();
+            let mix_id = act
+                .get("mix_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let entity_id = json_id_to_string(act.get("entity_id"));
+            if title.is_empty() || mix_id.is_empty() {
+                continue;
+            }
+            let style = act
+                .get("action")
+                .and_then(|a| a.get("style"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("default")
+                .to_string();
+            let mut image_url = String::new();
+            if let Some(imgs) = act.get("images").and_then(|v| v.as_array()) {
+                let mut best_url = String::new();
+                let mut best_score = i64::MAX;
+                for img in imgs {
+                    let Some(u) = img.get("url").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    if u.is_empty() {
+                        continue;
+                    }
+                    let w = img.get("width").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let score = if (100..=300).contains(&w) {
+                        (160 - w).abs()
+                    } else if w > 0 && w < 100 {
+                        200 + (100 - w)
+                    } else {
+                        400 + (w - 300).abs()
+                    };
+                    if score < best_score {
+                        best_score = score;
+                        best_url = u.to_string();
+                    }
+                }
+                image_url = best_url;
+            }
+            out.push(VkCatalogSubmix {
+                title,
+                mix_id,
+                entity_id,
+                image_url,
+                style,
+            });
+        }
+    }
+    out
+}
+
+fn normalize_entity_id(raw: &str) -> String {
+    let mut parts = raw.split('_');
+    match (parts.next(), parts.next()) {
+        (Some(a), Some(b)) => format!("{a}_{b}"),
+        _ => raw.to_string(),
+    }
+}
+
+fn has_cyrillic(s: &str) -> bool {
+    s.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
+}
+
+fn genre_slug_to_vk_id(slug: &str) -> Option<i64> {
+    match slug {
+        "rock" => Some(1),
+        "pop" => Some(2),
+        "hiphop" | "rap" => Some(3),
+        "calm" | "easy" => Some(4),
+        "dance" | "party" => Some(5),
+        "instrumental" => Some(6),
+        "metal" => Some(7),
+        "jazz" => Some(9),
+        "classical" => Some(16),
+        "indie" => Some(17),
+        "electronic" => Some(22),
+        _ => None,
+    }
+}
+
+fn norm_video_text(s: &str) -> String {
+    let lower = s.to_lowercase().replace('ё', "е");
+    let mut out = String::with_capacity(lower.len());
+    for ch in lower.chars() {
+        if ch.is_alphanumeric() {
+            out.push(ch);
+        } else {
+            out.push(' ');
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn strip_brackets_and_feat(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut depth_p = 0i32;
+    let mut depth_b = 0i32;
+    for ch in s.chars() {
+        match ch {
+            '(' => depth_p += 1,
+            ')' => depth_p = (depth_p - 1).max(0),
+            '[' => depth_b += 1,
+            ']' => depth_b = (depth_b - 1).max(0),
+            _ if depth_p == 0 && depth_b == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    let cleaned = out.trim();
+    let lower = cleaned.to_lowercase();
+    for marker in [" feat.", " feat ", " ft.", " ft ", " featuring "] {
+        if let Some(idx) = lower.find(marker) {
+            return cleaned[..idx].trim().to_string();
+        }
+    }
+    cleaned.to_string()
+}
+
+fn clean_video_primary_artist(artist: &str) -> String {
+    let parts = [",", "&", " feat.", " feat ", " ft.", " ft ", "×", " x "];
+    let mut best = artist.trim();
+    for sep in parts {
+        if let Some(idx) = best.to_lowercase().find(sep) {
+            best = best[..idx].trim();
+        }
+    }
+    best.to_string()
+}
+
+fn clean_video_title(title: &str) -> String {
+    let stripped = strip_brackets_and_feat(title);
+    if stripped.is_empty() {
+        title.trim().to_string()
+    } else {
+        stripped
+    }
+}
+
+fn significant_tokens(s: &str) -> Vec<String> {
+    const STOP: &[&str] = &["feat", "ft", "featuring", "and", "the", "a", "an", "x", "и", "в", "на", "с"];
+    let norm = norm_video_text(s);
+    let all: Vec<String> = norm.split_whitespace().map(String::from).collect();
+    let filtered: Vec<String> = all
+        .iter()
+        .filter(|t| t.len() >= 2 && !STOP.contains(&t.as_str()))
+        .cloned()
+        .collect();
+    if filtered.is_empty() {
+        all
+    } else {
+        filtered
+    }
+}
+
+fn pick_best_video_stream(files: &serde_json::Value) -> Option<(String, bool, String)> {
+    let candidates = [
+        ("mp4_720", false, "720p"),
+        ("mp4_480", false, "480p"),
+        ("mp4_1080", false, "1080p"),
+        ("mp4_360", false, "360p"),
+        ("hls", true, "HLS"),
+        ("hls_ondemand", true, "HLS"),
+    ];
+    for (key, is_hls, label) in candidates {
+        if let Some(url) = files.get(key).and_then(|v| v.as_str()) {
+            let trimmed = url.trim();
+            if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+                return Some((trimmed.to_string(), is_hls, label.to_string()));
+            }
+        }
+    }
+    None
+}
+
+fn pick_video_thumb(item: &serde_json::Value) -> String {
+    if let Some(arr) = item.get("image").and_then(|v| v.as_array()) {
+        let mut best_url = String::new();
+        let mut best_score = i64::MAX;
+        for im in arr {
+            let Some(u) = im.get("url").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let w = im.get("width").and_then(|v| v.as_i64()).unwrap_or(0);
+            let score = (w - 480).abs();
+            if score < best_score {
+                best_score = score;
+                best_url = u.to_string();
+            }
+        }
+        if !best_url.is_empty() {
+            return best_url;
+        }
+    }
+    item.get("photo_320")
+        .or_else(|| item.get("photo_130"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn score_music_video_item(
+    video_title: &str,
+    video_dur: u64,
+    views: u64,
+    is_hls: bool,
+    artist: &str,
+    title: &str,
+    duration_sec: u64,
+) -> Option<f64> {
+    let norm_vid = norm_video_text(video_title);
+    if norm_vid.is_empty() {
+        return None;
+    }
+
+    const REJECT: &[&str] = &[
+        "slowed", "reverb", "speed up", "sped up", "nightcore", "минус", "караоке",
+        "karaoke", "сведение", "fl studio", "разбор", "на гитаре", "аккорды", "урок",
+        "реакция", "reaction", "обзор", "кавер", "cover", "мэшап", "mashup", "подборка",
+        "топ 10", "топ 15", "топ 20", "snippet", "сниппет", "пародия", "parody",
+        "1 hour", "10 hours",
+    ];
+    let padded_vid = format!(" {norm_vid} ");
+    for bad in REJECT {
+        if padded_vid.contains(&format!(" {bad} ")) || (bad.contains(' ') && norm_vid.contains(bad)) {
+            return None;
+        }
+    }
+
+    let max_dur = duration_sec.max(180).saturating_mul(2).saturating_add(120).min(720);
+    if video_dur < 45 || video_dur > max_dur {
+        return None;
+    }
+
+    let vid_tokens: std::collections::HashSet<&str> = norm_vid.split_whitespace().collect();
+    let title_tokens = significant_tokens(&clean_video_title(title));
+    if title_tokens.is_empty() {
+        return None;
+    }
+
+    let title_hits = title_tokens
+        .iter()
+        .filter(|t| vid_tokens.contains(t.as_str()))
+        .count();
+    let title_ok = if title_tokens.len() <= 2 {
+        title_hits == title_tokens.len()
+    } else {
+        (title_hits as f64) / (title_tokens.len() as f64) >= 0.85
+    };
+    if !title_ok {
+        return None;
+    }
+
+    let artist_tokens = significant_tokens(artist);
+    let artist_hit = artist_tokens
+        .iter()
+        .any(|t| vid_tokens.contains(t.as_str()));
+    if !artist_hit && !(title_tokens.len() >= 3 && title_hits == title_tokens.len()) {
+        return None;
+    }
+
+    let mut score = 10.0;
+    for good in ["official video", "official music video", "music video", "клип", "премьера"] {
+        if norm_vid.contains(good) {
+            score += 40.0;
+            break;
+        }
+    }
+    if padded_vid.contains(" live ") {
+        score += 12.0;
+    }
+    for weak in ["lyric", "lyrics", "текст", "аудио", "audio"] {
+        if padded_vid.contains(&format!(" {weak} ")) {
+            score -= 35.0;
+            break;
+        }
+    }
+    if duration_sec > 0 && (video_dur as i64 - duration_sec as i64).abs() <= 45 {
+        score += 25.0;
+    }
+    if !is_hls {
+        score += 15.0;
+    }
+    score += ((views.max(1) as f64).log10()) * 4.0;
+    Some(score)
+}
+
+fn filter_and_score_music_videos(
+    items: &[serde_json::Value],
+    artist: &str,
+    title: &str,
+    duration_sec: u64,
+) -> Vec<crate::types::VkVideoClip> {
+    let mut ranked: Vec<(f64, crate::types::VkVideoClip)> = Vec::new();
+    let mut seen_urls: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for item in items {
+        let Some(files) = item.get("files") else {
+            continue;
+        };
+        let Some((video_url, is_hls, quality)) = pick_best_video_stream(files) else {
+            continue;
+        };
+        let vtitle = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let vdur = item.get("duration").and_then(|v| v.as_u64()).unwrap_or(0);
+        let views = item.get("views").and_then(|v| v.as_u64()).unwrap_or(0);
+
+        let Some(score) = score_music_video_item(&vtitle, vdur, views, is_hls, artist, title, duration_sec) else {
+            continue;
+        };
+        let url_key = video_url.split('?').next().unwrap_or(&video_url).to_string();
+        if !seen_urls.insert(url_key) {
+            continue;
+        }
+        let oid = item.get("owner_id").and_then(|v| v.as_i64()).unwrap_or(0);
+        let vid = item.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+        ranked.push((
+            score,
+            crate::types::VkVideoClip {
+                id: format!("{oid}_{vid}"),
+                owner_id: oid,
+                title: vtitle,
+                duration: vdur,
+                views,
+                thumbnail_url: pick_video_thumb(item),
+                video_url,
+                is_hls,
+                quality,
+            },
+        ));
+    }
+
+    ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    ranked.into_iter().take(8).map(|(_, c)| c).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wave_helpers_work() {
+        assert!(has_cyrillic("Привет мир"));
+        assert!(!has_cyrillic("Hello World"));
+        assert_eq!(genre_slug_to_vk_id("rock"), Some(1));
+        assert_eq!(genre_slug_to_vk_id("pop"), Some(2));
+        assert_eq!(genre_slug_to_vk_id("hiphop"), Some(3));
+        assert_eq!(genre_slug_to_vk_id("electronic"), Some(22));
+        assert_eq!(genre_slug_to_vk_id("phonk"), None);
+    }
+
+    #[test]
+    fn music_video_strict_matcher_works() {
+        // Exact match with co-artists
+        let ok = score_music_video_item(
+            "Платина & OG Buda - Это не любовь",
+            223,
+            1200,
+            false,
+            "Платина feat. OG Buda",
+            "Это не любовь",
+            220,
+        );
+        assert!(ok.is_some());
+
+        // Different song by the same artist must be rejected
+        let wrong_song = score_music_video_item(
+            "FEDUK — Останься (клип)",
+            264,
+            7531,
+            false,
+            "FEDUK",
+            "Напомни",
+            157,
+        );
+        assert!(wrong_song.is_none());
+
+        // Slowed/reverb/minus must be rejected
+        let junk = score_music_video_item(
+            "платина & og buda - это не любовь (slowed + reverb) минус",
+            287,
+            86,
+            false,
+            "Платина & OG Buda",
+            "Это не любовь",
+            220,
+        );
+        assert!(junk.is_none());
+
+        // Live performance of the exact song is accepted when valid duration
+        let exact_live = score_music_video_item(
+            "FEDUK - Напомни (LIVE @ Авторадио)",
+            174,
+            1017,
+            false,
+            "FEDUK",
+            "Напомни",
+            157,
+        );
+        assert!(exact_live.is_some());
     }
 }

@@ -12,7 +12,7 @@ use url::Url;
 use crate::fckcensor_matcher::{build_mask_regex, norm_artist, norm_title, FckCensorMatcher};
 use crate::types::{
     FckCensorSettings, FckCensorSettingsPatch, FckCensorState, ManualOverride, SyncedLyricLine,
-    VkLyricsResult,
+    SyncedLyricWord, VkLyricsResult,
 };
 
 const MANUAL_OVERRIDES_KEY: &str = "vkx_manual_overrides";
@@ -33,6 +33,10 @@ static LINE_TIME_CAP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[([0-9]{1,3}):([0-9]{2})(?:[.:]([0-9]{1,3}))?\]").unwrap());
 static WORD_TIME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"<[0-9]{1,3}:[0-9]{2}(?:[.:][0-9]{1,3})?>").unwrap());
+static WORD_TIME_CAP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"<([0-9]{1,3}):([0-9]{2})(?:[.:]([0-9]{1,3}))?>").unwrap());
+static TTML_SPAN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<span\b([^>]*)>(.*?)</span>").unwrap());
 static CLEAN_TITLE_PAREN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\([^)]*(?:feat|ft|prod|remix|edit|explicit|clean|bonus|version|remaster)[^)]*\)")
         .unwrap()
@@ -194,6 +198,66 @@ pub fn parse_lrc_to_lines(text: &str) -> Vec<String> {
     lines
 }
 
+fn parse_enhanced_lrc_words(raw_no_line_time: &str, offset_ms: i64, line_end: u64) -> Vec<SyncedLyricWord> {
+    let matches: Vec<_> = WORD_TIME_CAP.find_iter(raw_no_line_time).collect();
+    if matches.len() < 2 {
+        return Vec::new();
+    }
+    let mut words: Vec<SyncedLyricWord> = Vec::new();
+    for (idx, m) in matches.iter().enumerate() {
+        let Some(caps) = WORD_TIME_CAP.captures(m.as_str()) else {
+            continue;
+        };
+        let min = caps[1].parse::<i64>().unwrap_or(0);
+        let sec = caps[2].parse::<i64>().unwrap_or(0);
+        let ms = caps.get(3).map(|x| frac_to_ms(x.as_str())).unwrap_or(0) as i64;
+        let begin = (min * 60_000 + sec * 1000 + ms + offset_ms).max(0) as u64;
+        let next_start = matches.get(idx + 1).map(|nm| nm.start()).unwrap_or(raw_no_line_time.len());
+        let chunk = clean_lyric_line(&raw_no_line_time[m.end()..next_start]);
+        if chunk.is_empty() {
+            continue;
+        }
+        words.push(SyncedLyricWord {
+            begin,
+            end: line_end,
+            text: chunk,
+        });
+    }
+    for i in 0..words.len().saturating_sub(1) {
+        let nb = words[i + 1].begin;
+        if nb > words[i].begin {
+            words[i].end = nb;
+        } else {
+            words[i].end = words[i].begin + 200;
+        }
+    }
+    if words.len() >= 2 { words } else { Vec::new() }
+}
+
+fn parse_ttml_words(inner_xml: &str, line_end: u64) -> Vec<SyncedLyricWord> {
+    let mut words: Vec<SyncedLyricWord> = Vec::new();
+    for sp in TTML_SPAN.captures_iter(inner_xml) {
+        let attrs = &sp[1];
+        let Some(b) = TTML_BEGIN.captures(attrs).and_then(|c| parse_ttml_time(&c[1])) else {
+            continue;
+        };
+        let e = TTML_END
+            .captures(attrs)
+            .and_then(|c| parse_ttml_time(&c[1]))
+            .unwrap_or(line_end);
+        let txt = clean_lyric_line(&decode_xml_entities(&XML_TAG.replace_all(&sp[2], "")));
+        if txt.is_empty() {
+            continue;
+        }
+        words.push(SyncedLyricWord {
+            begin: b,
+            end: e.max(b + 80),
+            text: txt,
+        });
+    }
+    if words.len() >= 2 { words } else { Vec::new() }
+}
+
 pub fn parse_lrc_to_synced(text: &str) -> (Vec<String>, Vec<SyncedLyricLine>) {
     let lines = parse_lrc_to_lines(text);
     let cleaned = text.trim_start_matches('\u{feff}');
@@ -205,7 +269,7 @@ pub fn parse_lrc_to_synced(text: &str) -> (Vec<String>, Vec<SyncedLyricLine>) {
         }
     }
 
-    let mut timed: Vec<(u64, String)> = Vec::new();
+    let mut timed: Vec<(u64, String, String)> = Vec::new();
     for raw in cleaned.lines() {
         let trimmed = raw.trim();
         if TAG_LINE.is_match(trimmed) {
@@ -218,16 +282,17 @@ pub fn parse_lrc_to_synced(text: &str) -> (Vec<String>, Vec<SyncedLyricLine>) {
         let no_time = LINE_TIME_CAP.replace_all(trimmed, "");
         let no_word = WORD_TIME.replace_all(&no_time, "");
         let line = clean_lyric_line(&no_word);
+        let raw_no_time = no_time.into_owned();
         for caps in marks {
             let min = caps[1].parse::<i64>().unwrap_or(0);
             let sec = caps[2].parse::<i64>().unwrap_or(0);
             let ms = caps.get(3).map(|m| frac_to_ms(m.as_str())).unwrap_or(0) as i64;
             let total = (min * 60_000 + sec * 1000 + ms + offset_ms).max(0) as u64;
-            timed.push((total, line.clone()));
+            timed.push((total, line.clone(), raw_no_time.clone()));
         }
     }
 
-    timed.sort_by_key(|(b, _)| *b);
+    timed.sort_by_key(|(b, _, _)| *b);
     let mut timestamps = Vec::new();
     for i in 0..timed.len() {
         if timestamps.len() >= MAX_LINES {
@@ -239,13 +304,15 @@ pub fn parse_lrc_to_synced(text: &str) -> (Vec<String>, Vec<SyncedLyricLine>) {
         let begin = timed[i].0;
         let end = timed
             .get(i + 1)
-            .filter(|(nb, _)| *nb > begin)
-            .map(|(nb, _)| *nb)
+            .filter(|(nb, _, _)| *nb > begin)
+            .map(|(nb, _, _)| *nb)
             .unwrap_or(begin + DEFAULT_LINE_MS);
+        let words = parse_enhanced_lrc_words(&timed[i].2, offset_ms, end);
         timestamps.push(SyncedLyricLine {
             begin,
             end,
             line: timed[i].1.clone(),
+            words,
         });
     }
 
@@ -365,11 +432,12 @@ pub fn parse_ttml_to_synced(xml: &str) -> (Vec<String>, Vec<SyncedLyricLine>) {
         let attrs = &p[1];
         let begin = TTML_BEGIN.captures(attrs).and_then(|c| parse_ttml_time(&c[1]));
         let end = TTML_END.captures(attrs).and_then(|c| parse_ttml_time(&c[1]));
-        let with_spaces = XML_BR.replace_all(&p[2], " ");
+        let inner = &p[2];
+        let with_spaces = XML_BR.replace_all(inner, " ");
         let line = clean_lyric_line(&decode_xml_entities(&XML_TAG.replace_all(&with_spaces, "")));
         if let Some(b) = begin {
             if !line.is_empty() {
-                raw_ts.push((b, end, line));
+                raw_ts.push((b, end, line, inner.to_string()));
                 if raw_ts.len() >= MAX_LINES {
                     break;
                 }
@@ -379,15 +447,17 @@ pub fn parse_ttml_to_synced(xml: &str) -> (Vec<String>, Vec<SyncedLyricLine>) {
 
     let mut timestamps = Vec::new();
     for i in 0..raw_ts.len() {
-        let (b, opt_e, ref line) = raw_ts[i];
+        let (b, opt_e, ref line, ref inner) = raw_ts[i];
         let e = opt_e
             .filter(|ev| *ev > b)
-            .or_else(|| raw_ts.get(i + 1).filter(|(nb, _, _)| *nb > b).map(|(nb, _, _)| *nb))
+            .or_else(|| raw_ts.get(i + 1).filter(|(nb, _, _, _)| *nb > b).map(|(nb, _, _, _)| *nb))
             .unwrap_or(b + DEFAULT_LINE_MS);
+        let words = parse_ttml_words(inner, e);
         timestamps.push(SyncedLyricLine {
             begin: b,
             end: e,
             line: line.clone(),
+            words,
         });
     }
     normalize_synced(&mut timestamps);
@@ -1676,11 +1746,31 @@ impl FckCensorRuntime {
 
         let (_, isrc) = best_isrc?;
         let hdr_client = [("X-Client-ID", LRC_RED_CLIENT)];
-        if let Some(lrc_txt) = self
-            .fetch_text_limited(&format!("https://lrc.red/s/{isrc}.lrc"), &hdr_client)
-            .await
-        {
-            let (lines, timestamps) = parse_lrc_to_synced(&lrc_txt);
+        let ttml_url = format!("https://lrc.red/s/{isrc}.ttml");
+        let lrc_url = format!("https://lrc.red/s/{isrc}.lrc");
+        let (ttml_opt, lrc_opt) = tokio::join!(
+            self.fetch_text_limited(&ttml_url, &hdr_client),
+            self.fetch_text_limited(&lrc_url, &hdr_client),
+        );
+        if let Some(ttml_txt) = ttml_opt {
+            let (lines, timestamps) = parse_ttml_to_synced(&ttml_txt);
+            if !lines.is_empty() && timestamps.iter().any(|t| !t.words.is_empty()) {
+                return Some(VkLyricsResult {
+                    lines: Some(lines),
+                    timestamps,
+                    source: "lrc.red".to_string(),
+                });
+            }
+            if let Some(lrc_txt) = lrc_opt {
+                let (l_lines, l_ts) = parse_lrc_to_synced(&lrc_txt);
+                if !l_lines.is_empty() && l_ts.len() >= timestamps.len() {
+                    return Some(VkLyricsResult {
+                        lines: Some(l_lines),
+                        timestamps: l_ts,
+                        source: "lrc.red".to_string(),
+                    });
+                }
+            }
             if !lines.is_empty() {
                 return Some(VkLyricsResult {
                     lines: Some(lines),
@@ -1688,12 +1778,8 @@ impl FckCensorRuntime {
                     source: "lrc.red".to_string(),
                 });
             }
-        }
-        if let Some(ttml_txt) = self
-            .fetch_text_limited(&format!("https://lrc.red/s/{isrc}.ttml"), &hdr_client)
-            .await
-        {
-            let (lines, timestamps) = parse_ttml_to_synced(&ttml_txt);
+        } else if let Some(lrc_txt) = lrc_opt {
+            let (lines, timestamps) = parse_lrc_to_synced(&lrc_txt);
             if !lines.is_empty() {
                 return Some(VkLyricsResult {
                     lines: Some(lines),
@@ -1821,5 +1907,28 @@ mod tests {
         assert_eq!(frac_to_ms("1234"), 123);
         let (_, ts) = parse_lrc_to_synced("[00:01.١٢]Line A\n[00:03.50]Line B");
         assert_eq!(ts.len(), 0);
+    }
+
+    #[test]
+    fn enhanced_lrc_preserves_word_timings() {
+        let sample = "[00:01.00]<00:01.00>Hello <00:01.50>world\n[00:03.00]<00:03.00>Next <00:03.40>line";
+        let (lines, ts) = parse_lrc_to_synced(sample);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(ts.len(), 2);
+        assert_eq!(ts[0].words.len(), 2);
+        assert_eq!(ts[0].words[0].text, "Hello");
+        assert_eq!(ts[0].words[0].begin, 1000);
+        assert_eq!(ts[0].words[0].end, 1500);
+        assert_eq!(ts[0].words[1].text, "world");
+    }
+
+    #[test]
+    fn ttml_preserves_word_spans() {
+        let xml = r#"<tt><body><div><p begin="00:00:01.000" end="00:00:03.000"><span begin="00:00:01.000" end="00:00:01.600">Hello</span> <span begin="00:00:01.600" end="00:00:02.400">world</span></p><p begin="00:00:03.000" end="00:00:05.000">Done</p></div></body></tt>"#;
+        let (_, ts) = parse_ttml_to_synced(xml);
+        assert_eq!(ts.len(), 2);
+        assert_eq!(ts[0].words.len(), 2);
+        assert_eq!(ts[0].words[1].text, "world");
+        assert_eq!(ts[0].words[1].begin, 1600);
     }
 }

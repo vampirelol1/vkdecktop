@@ -5,11 +5,7 @@ import { IconClose, IconSliders } from './Icons';
 interface Props {
   open: boolean;
   eq: EqSettings;
-  playbackRate: number;
-  preservesPitch: boolean;
   onChange: (next: EqSettings) => void;
-  onApplyVibe: (rate: number, pitchLocked: boolean, eqPatch?: Partial<EqSettings>) => void;
-  onSetPreservesPitch: (locked: boolean) => void;
   onClose: () => void;
 }
 
@@ -17,22 +13,10 @@ function formatBand(hz: number): string {
   return hz >= 1000 ? `${hz / 1000}k` : String(hz);
 }
 
-const VIBES = [
-  { id: 'normal', label: 'Обычный', rate: 1, pitchLocked: true, surround: 'off' as const, bassBoost: 0 },
-  { id: 'slowed', label: 'Slowed + Reverb', rate: 0.85, pitchLocked: false, surround: 'hall' as const, bassBoost: 3 },
-  { id: 'nightcore', label: 'Nightcore', rate: 1.22, pitchLocked: false, surround: 'off' as const, bassBoost: 2 },
-  { id: 'concert', label: 'Концерт', rate: 1, pitchLocked: true, surround: 'hall' as const, bassBoost: 2 },
-  { id: 'chill', label: 'Ночной чилл', rate: 0.92, pitchLocked: true, surround: 'studio' as const, bassBoost: 4 },
-];
-
 export function EqualizerModal({
   open,
   eq,
-  playbackRate,
-  preservesPitch,
   onChange,
-  onApplyVibe,
-  onSetPreservesPitch,
   onClose,
 }: Props) {
   if (!open) return null;
@@ -60,7 +44,7 @@ export function EqualizerModal({
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <IconSliders size={18} />
             <div>
-              <div className="modal-title">10-полосный эквалайзер & Audio Vibes</div>
+              <div className="modal-title">10-полосный эквалайзер</div>
               <div className="row-sub">Работает в реальном времени через Web Audio API</div>
             </div>
           </div>
@@ -72,47 +56,6 @@ export function EqualizerModal({
             />
             <button className="icon-btn" onClick={onClose}>
               <IconClose size={16} />
-            </button>
-          </div>
-        </div>
-
-        <div className="vibes-bar">
-          <div className="vibes-head">
-            <span>Атмосфера (Vibes)</span>
-            <span className="row-sub">Скорость: <b>{playbackRate.toFixed(2)}x</b></span>
-          </div>
-          <div className="eq-presets">
-            {VIBES.map((v) => {
-              const surroundMatches =
-                v.id === 'normal'
-                  ? !eq.enabled || surround === 'off'
-                  : eq.enabled && surround === v.surround;
-              const active =
-                Math.abs(playbackRate - v.rate) < 0.02 &&
-                preservesPitch === v.pitchLocked &&
-                surroundMatches;
-              return (
-                <button
-                  key={v.id}
-                  className={`vibe-chip ${active ? 'active' : ''}`}
-                  onClick={() =>
-                    onApplyVibe(v.rate, v.pitchLocked, {
-                      enabled: v.id !== 'normal' ? true : eq.enabled,
-                      surround: v.surround,
-                      bassBoost: v.bassBoost,
-                    })
-                  }
-                >
-                  {v.label}
-                </button>
-              );
-            })}
-            <button
-              className={`eq-preset-chip ${!preservesPitch ? 'active' : ''}`}
-              title="Если выключено — меняется высота голоса вместе со скоростью"
-              onClick={() => onSetPreservesPitch(!preservesPitch)}
-            >
-              Pitch: {preservesPitch ? 'Lock' : 'Shift'}
             </button>
           </div>
         </div>
@@ -209,7 +152,7 @@ export function EqualizerModal({
           <button
             className="btn"
             onClick={() => {
-              onApplyVibe(1, true, { enabled: true, preset: 'flat', gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], preamp: 0, bassBoost: 0, surround: 'off' });
+              onChange({ ...eq, enabled: true, preset: 'flat', gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], preamp: 0, bassBoost: 0, surround: 'off' });
             }}
           >
             Сбросить всё

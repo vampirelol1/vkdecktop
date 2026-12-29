@@ -109,13 +109,50 @@ impl SettingsStore {
             guard.dynamic_accent = v;
         }
         if let Some(v) = patch.crossfade_sec {
-            guard.crossfade_sec = v.clamp(0.0, 8.0);
+            guard.crossfade_sec = v.clamp(0.0, 12.0);
         }
         if let Some(v) = patch.compact_mode {
             guard.compact_mode = v;
         }
         if let Some(v) = patch.reduced_effects {
             guard.reduced_effects = v;
+        }
+        if let Some(v) = patch.normalize_volume {
+            guard.normalize_volume = v;
+        }
+        if let Some(v) = patch.autostart {
+            guard.autostart = v;
+        }
+        if let Some(v) = patch.start_minimized {
+            guard.start_minimized = v;
+        }
+        if let Some(v) = patch.broadcast_status {
+            guard.broadcast_status = v;
+        }
+        if let Some(v) = patch.lyrics_size {
+            guard.lyrics_size = match v.as_str() {
+                "large" => "large".to_string(),
+                "bold" => "bold".to_string(),
+                _ => "normal".to_string(),
+            };
+        }
+        if let Some(v) = patch.lyrics_align {
+            guard.lyrics_align = match v.as_str() {
+                "center" => "center".to_string(),
+                _ => "left".to_string(),
+            };
+        }
+        if let Some(v) = patch.focus_layout {
+            guard.focus_layout = match v.as_str() {
+                "cinema" => "cinema".to_string(),
+                _ => "classic".to_string(),
+            };
+        }
+        if let Some(v) = patch.cinema_beat_glow {
+            guard.cinema_beat_glow = v;
+        }
+        if let Some(v) = patch.autoplay_similar {
+            guard.autoplay_similar = v;
         }
         if let Some(v) = patch.auto_check_updates {
             guard.auto_check_updates = v;

@@ -19,7 +19,10 @@ export interface EqSettings {
 }
 
 export type SleepTimerMode = 'off' | 'track' | '15' | '30' | '45' | '60';
-export type VisualizerMode = 'bars' | 'wave' | 'halo';
+export type VisualizerMode = 'bars' | 'wave' | 'halo' | 'mirror';
+export type LyricsSize = 'normal' | 'large' | 'bold';
+export type LyricsAlign = 'left' | 'center';
+export type FocusLayout = 'classic' | 'cinema';
 
 export interface AppSettings {
   apiDomain: VkApiDomain;
@@ -38,6 +41,15 @@ export interface AppSettings {
   crossfadeSec: number;
   compactMode: boolean;
   reducedEffects: boolean;
+  normalizeVolume: boolean;
+  autostart: boolean;
+  startMinimized: boolean;
+  broadcastStatus: boolean;
+  lyricsSize: LyricsSize;
+  lyricsAlign: LyricsAlign;
+  focusLayout: FocusLayout;
+  cinemaBeatGlow: boolean;
+  autoplaySimilar: boolean;
   autoCheckUpdates: boolean;
   equalizer: EqSettings;
   discordRpc: DiscordRpcSettings;
@@ -109,6 +121,12 @@ export interface VkArtistRef {
   name: string;
 }
 
+export interface VkArtistSummary {
+  id?: string;
+  name: string;
+  photoUrl: string;
+}
+
 export interface VkAlbumRef {
   id: number;
   ownerId: number;
@@ -137,6 +155,7 @@ export interface VkTrack {
   isInLibrary?: boolean;
   localPath?: string;
   fileSizeBytes?: number;
+  isRadio?: boolean;
 }
 
 export interface VkArtistProfile {
@@ -157,6 +176,16 @@ export interface CustomPlaylist {
   createdAt: number;
 }
 
+export interface PinnedPlaylistItem {
+  key: string;
+  kind: 'vk' | 'custom';
+  title: string;
+  coverUrl: string;
+  accent?: string;
+  vkPlaylist?: VkPlaylist;
+  customId?: string;
+}
+
 export interface VkPlaylist {
   key: string;
   ownerId: number;
@@ -167,6 +196,72 @@ export interface VkPlaylist {
   authorName: string;
   coverUrl: string;
   totalCount: number;
+  mainColor?: string;
+  canEdit?: boolean;
+  year?: number;
+  albumType?: string;
+}
+
+export interface VkCatalogSectionMeta {
+  id: string;
+  title: string;
+}
+
+export interface VkCatalogRecommendedPlaylist {
+  playlist: VkPlaylist;
+  percentage: number;
+  percentageTitle: string;
+  color: string;
+  coverUrl: string;
+  ownerName: string;
+  ownerPhoto: string;
+  tracks: VkTrack[];
+}
+
+export interface VkCatalogBlock {
+  id: string;
+  title: string;
+  subtitle?: string;
+  dataType: 'audios' | 'playlists' | 'recommended_playlists';
+  layout: string;
+  tracks: VkTrack[];
+  playlists: VkPlaylist[];
+  recommendedPlaylists: VkCatalogRecommendedPlaylist[];
+}
+
+export interface VkCatalogSubmix {
+  title: string;
+  mixId: string;
+  entityId: string;
+  imageUrl: string;
+  style: string;
+}
+
+export interface VkCatalogResult {
+  sections: VkCatalogSectionMeta[];
+  activeSectionId: string;
+  submixes?: VkCatalogSubmix[];
+  blocks: VkCatalogBlock[];
+  error?: string;
+}
+
+export interface VkMixOption {
+  id: string;
+  title: string;
+  selected: boolean;
+}
+
+export interface VkMixCategory {
+  id: string;
+  title: string;
+  type: string;
+  options: VkMixOption[];
+}
+
+export interface VkMixSettingsResult {
+  title: string;
+  categories: VkMixCategory[];
+  error?: string;
 }
 
 export interface VkSectionResult {
@@ -195,10 +290,34 @@ export interface DownloadResult {
   error?: string;
 }
 
+export interface SyncedLyricWord {
+  begin: number;
+  end: number;
+  text: string;
+}
+
 export interface SyncedLyricLine {
   begin: number;
   end: number;
   line: string;
+  words?: SyncedLyricWord[];
+}
+
+export interface VkVideoClip {
+  id: string;
+  ownerId: number;
+  title: string;
+  duration: number;
+  views: number;
+  thumbnailUrl: string;
+  videoUrl: string;
+  isHls: boolean;
+  quality: string;
+}
+
+export interface VkVideoSearchResult {
+  clips: VkVideoClip[];
+  error?: string;
 }
 
 export interface VkLyricsResult {
@@ -263,7 +382,31 @@ export interface FckCensorState {
   overridesCount: number;
 }
 
+export type WaveMood =
+  | 'any'
+  | 'holiday'
+  | 'happy'
+  | 'sad'
+  | 'energetic'
+  | 'calm'
+  | 'love'
+  | 'party';
+
+export type WaveFamiliarity = 'any' | 'familiar' | 'unfamiliar' | 'new';
+export type WaveLanguage = 'any' | 'ru' | 'foreign' | 'instrumental';
+
+export interface WaveConfig {
+  mood: WaveMood;
+  familiarity: WaveFamiliarity;
+  language: WaveLanguage;
+  genre?: string | null;
+  seedArtist?: string | null;
+  seedTrackKey?: string | null;
+  label?: string | null;
+}
+
 export type AppPage =
+  | 'home'
   | 'my'
   | 'playlists'
   | 'search'
@@ -336,10 +479,41 @@ export interface ShellApi {
   getPopular: (offset?: number) => Promise<VkSectionResult>;
   getArtistProfile: (name: string, artistId?: string) => Promise<VkArtistProfile>;
   getSimilarTracks: (targetAudioKey: string) => Promise<VkSectionResult>;
+  getWaveTracks: (config: WaveConfig, excludeKeys?: string[]) => Promise<VkSectionResult>;
+  getCatalog: (sectionId?: string) => Promise<VkCatalogResult>;
+  getStreamMixSettings: () => Promise<VkMixSettingsResult>;
+  getStreamMixAudios: (
+    settings?: Record<string, string[]>,
+    count?: number,
+    options?: { mixId?: string; entityId?: string; excludeKeys?: string[] }
+  ) => Promise<VkSectionResult>;
   resolveAudio: (track: VkTrack, forceRefresh?: boolean) => Promise<ResolvedAudio>;
   getLyrics: (track: VkTrack) => Promise<VkLyricsResult>;
-  addTrack: (track: VkTrack) => Promise<{ ok: boolean; error?: string }>;
+  addTrack: (track: VkTrack) => Promise<{ ok: boolean; audioId?: number; error?: string }>;
   deleteTrack: (track: VkTrack) => Promise<{ ok: boolean; error?: string }>;
+  addToVkPlaylist: (
+    playlistId: number,
+    ownerId: number,
+    track: VkTrack
+  ) => Promise<{ ok: boolean; error?: string }>;
+  createVkPlaylist: (
+    title: string,
+    track?: VkTrack
+  ) => Promise<{ ok: boolean; playlist?: VkPlaylist; error?: string }>;
+  followPlaylist: (
+    ownerId: number,
+    playlistId: number,
+    accessKey: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  deletePlaylist: (
+    ownerId: number,
+    playlistId: number
+  ) => Promise<{ ok: boolean; error?: string }>;
+  searchArtists: (query: string) => Promise<VkArtistSummary[]>;
+  searchMusicVideo: (artist: string, title: string, duration: number) => Promise<VkVideoSearchResult>;
+  pickLocalVideo: () => Promise<string | null>;
+  translateLyrics: (lines: string[], targetLang?: string) => Promise<string[]>;
+  setBroadcast: (audioKey: string | null) => Promise<{ ok: boolean; error?: string }>;
 
   // Offline Downloads
   downloadTrack: (track: VkTrack) => Promise<DownloadResult>;

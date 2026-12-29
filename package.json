@@ -1,30 +1,30 @@
 {
-    "name":  "vkdesktop",
-    "version":  "1.0.1",
-    "description":  "Vexa вЂ” РЅР°С‚РёРІРЅС‹Р№ РєР»РёРµРЅС‚ VK РњСѓР·С‹РєРё СЃ FckCensor VK",
-    "scripts":  {
-                    "icons":  "node scripts/generate-icons.mjs",
-                    "build:renderer":  "node scripts/generate-icons.mjs \u0026\u0026 node ./node_modules/vite/bin/vite.js build",
-                    "typecheck":  "tsc --noEmit",
-                    "tauri":  "tauri",
-                    "tauri:dev":  "tauri dev",
-                    "tauri:build":  "tauri build"
-                },
-    "dependencies":  {
-                         "@tauri-apps/api":  "^2.13.0",
-                         "@tauri-apps/plugin-process":  "^2.4.0",
-                         "@tauri-apps/plugin-updater":  "^2.14.1",
-                         "hls.js":  "^1.7.5"
-                     },
-    "devDependencies":  {
-                            "@tauri-apps/cli":  "^2.13.1",
-                            "@types/node":  "^22.0.0",
-                            "@types/react":  "^19.0.0",
-                            "@types/react-dom":  "^19.0.0",
-                            "@vitejs/plugin-react":  "^4.3.4",
-                            "react":  "^19.0.0",
-                            "react-dom":  "^19.0.0",
-                            "typescript":  "^5.7.3",
-                            "vite":  "^6.2.0"
-                        }
+  "name": "vkdesktop",
+  "version": "1.0.5",
+  "description": "Vexa — нативный клиент VK Музыки с FckCensor VK",
+  "scripts": {
+    "icons": "node scripts/generate-icons.mjs",
+    "build:renderer": "node scripts/generate-icons.mjs && node ./node_modules/vite/bin/vite.js build",
+    "typecheck": "tsc --noEmit",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
+    "hls.js": "^1.7.5"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0"
+  }
 }

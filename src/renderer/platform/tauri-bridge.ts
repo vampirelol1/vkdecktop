@@ -21,6 +21,7 @@ import type {
   TrackState,
   VkClientProfile,
   VkTrack,
+  WaveConfig,
 } from '../../shared/types';
 
 function makeEventSub<T>(eventName: string, cb: (payload: T) => void): () => void {
@@ -155,11 +156,42 @@ export async function initPlatformBridge(): Promise<void> {
       invoke('vk_artist_profile', { name, artistId }),
     getSimilarTracks: (targetAudioKey: string) =>
       invoke('vk_similar_tracks', { targetAudioKey }),
+    getWaveTracks: (config: WaveConfig, excludeKeys: string[] = []) =>
+      invoke('vk_wave_tracks', { config, excludeKeys }),
+    getCatalog: (sectionId?: string) => invoke('vk_catalog', { sectionId }),
+    getStreamMixSettings: () => invoke('vk_stream_mix_settings'),
+    getStreamMixAudios: (
+      settings?: Record<string, string[]>,
+      count = 18,
+      options?: { mixId?: string; entityId?: string; excludeKeys?: string[] }
+    ) =>
+      invoke('vk_stream_mix_audios', {
+        settings,
+        count,
+        mixId: options?.mixId,
+        entityId: options?.entityId,
+        excludeKeys: options?.excludeKeys,
+      }),
     resolveAudio: (track: VkTrack, forceRefresh = false) =>
       invoke('vk_resolve_audio', { track, forceRefresh }),
     getLyrics: (track: VkTrack) => invoke('vk_lyrics', { track }),
     addTrack: (track: VkTrack) => invoke('vk_add_track', { track }),
     deleteTrack: (track: VkTrack) => invoke('vk_delete_track', { track }),
+    addToVkPlaylist: (playlistId: number, ownerId: number, track: VkTrack) =>
+      invoke('vk_add_to_playlist', { playlistId, ownerId, track }),
+    createVkPlaylist: (title: string, track?: VkTrack) =>
+      invoke('vk_create_playlist', { title, track }),
+    followPlaylist: (ownerId: number, playlistId: number, accessKey: string) =>
+      invoke('vk_follow_playlist', { ownerId, playlistId, accessKey }),
+    deletePlaylist: (ownerId: number, playlistId: number) =>
+      invoke('vk_delete_playlist', { ownerId, playlistId }),
+    searchArtists: (query: string) => invoke('vk_search_artists', { query }),
+    searchMusicVideo: (artist: string, title: string, duration: number) =>
+      invoke('vk_search_music_video', { artist, title, duration }),
+    pickLocalVideo: () => invoke<string | null>('pick_local_video'),
+    translateLyrics: (lines: string[], targetLang = 'ru') =>
+      invoke<string[]>('vk_translate_lyrics', { lines, targetLang }),
+    setBroadcast: (audioKey: string | null) => invoke('vk_set_broadcast', { audioKey }),
 
     downloadTrack: (track: VkTrack) => invoke('downloads_save', { track }),
     listDownloadedTracks: () => invoke('downloads_list'),
@@ -202,9 +234,9 @@ export async function initPlatformBridge(): Promise<void> {
     exportBackup: (json: string) => invoke('backup_export', { json }),
     importBackup: () => invoke('backup_import'),
 
-    getAppVersion: () => getVersion().catch(() => '1.0.0'),
+    getAppVersion: () => getVersion().catch(() => '1.0.5'),
     checkAppUpdate: async (): Promise<AppUpdateInfo> => {
-      const currentVersion = await getVersion().catch(() => '1.0.1');
+      const currentVersion = await getVersion().catch(() => '1.0.5');
       try {
         const update = await check();
         if (pendingUpdate && pendingUpdate !== update) {

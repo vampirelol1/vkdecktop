@@ -8,6 +8,7 @@ mod media_keys;
 mod media_proxy;
 mod settings;
 mod themes;
+mod thumbar;
 mod tray;
 mod types;
 mod vk_api;
@@ -30,11 +31,12 @@ use crate::media_proxy::MediaProxy;
 use crate::settings::SettingsStore;
 use crate::tray::TrayManager;
 use crate::types::{
-    AppSettings, AuthState, BackupExportResult, BackupImportResult, DiscordStatus, DownloadResult,
-    FckCensorSettingsPatch, FckCensorState, ImportFilesResult, LoginRequest, LoginResult,
-    ManualOverride, ProxyConfig, QrPollResult, QrSession, ReportResult, ResolvedAudio,
-    SettingsPatch, SimpleOpResult, ThemeInfo, TrackState, VkArtistProfile, VkLyricsResult,
-    VkSectionResult, VkTrack,
+    AppSettings, AuthState, BackupExportResult, BackupImportResult, CreatePlaylistResult,
+    DiscordStatus, DownloadResult, FckCensorSettingsPatch, FckCensorState, ImportFilesResult,
+    LoginRequest, LoginResult, ManualOverride, ProxyConfig, QrPollResult, QrSession, ReportResult,
+    ResolvedAudio, SettingsPatch, SimpleOpResult, ThemeInfo, TrackState, VkArtistProfile,
+    VkArtistSummary, VkCatalogResult, VkLyricsResult, VkMixSettingsResult, VkSectionResult,
+    VkTrack, VkVideoSearchResult, WaveConfig,
 };
 use crate::vk_api::VkApiClient;
 use crate::window_state::WindowStateManager;
@@ -45,6 +47,7 @@ struct AppState {
     vk: Arc<VkApiClient>,
     discord: Arc<DiscordRpcManager>,
     tray: Arc<TrayManager>,
+    thumbar: Arc<thumbar::ThumbarManager>,
     media_keys: Arc<MediaKeysManager>,
     window_state: Arc<WindowStateManager>,
     proxy: MediaProxy,
@@ -244,6 +247,52 @@ async fn vk_similar_tracks(
 }
 
 #[tauri::command]
+async fn vk_wave_tracks(
+    state: State<'_, AppState>,
+    config: WaveConfig,
+    exclude_keys: Option<Vec<String>>,
+) -> Result<VkSectionResult, String> {
+    Ok(state
+        .vk
+        .get_wave_tracks(&config, exclude_keys.as_deref().unwrap_or(&[]))
+        .await)
+}
+
+#[tauri::command]
+async fn vk_catalog(
+    state: State<'_, AppState>,
+    section_id: Option<String>,
+) -> Result<VkCatalogResult, String> {
+    Ok(state.vk.get_catalog(section_id.as_deref()).await)
+}
+
+#[tauri::command]
+async fn vk_stream_mix_settings(state: State<'_, AppState>) -> Result<VkMixSettingsResult, String> {
+    Ok(state.vk.get_stream_mix_settings().await)
+}
+
+#[tauri::command]
+async fn vk_stream_mix_audios(
+    state: State<'_, AppState>,
+    settings: Option<std::collections::HashMap<String, Vec<String>>>,
+    count: Option<usize>,
+    mix_id: Option<String>,
+    entity_id: Option<String>,
+    exclude_keys: Option<Vec<String>>,
+) -> Result<VkSectionResult, String> {
+    Ok(state
+        .vk
+        .get_stream_mix_audios(
+            settings,
+            count.unwrap_or(18),
+            mix_id.as_deref(),
+            entity_id.as_deref(),
+            exclude_keys.as_deref().unwrap_or(&[]),
+        )
+        .await)
+}
+
+#[tauri::command]
 async fn vk_resolve_audio(
     state: State<'_, AppState>,
     track: VkTrack,
@@ -277,16 +326,252 @@ async fn vk_lyrics(state: State<'_, AppState>, track: VkTrack) -> Result<VkLyric
 #[tauri::command]
 async fn vk_add_track(state: State<'_, AppState>, track: VkTrack) -> Result<SimpleOpResult, String> {
     match state.vk.add_track(&track).await {
-        Ok(()) => Ok(SimpleOpResult { ok: true, error: None }),
-        Err(e) => Ok(SimpleOpResult { ok: false, error: Some(e) }),
+        Ok(audio_id) => Ok(SimpleOpResult { ok: true, audio_id, error: None }),
+        Err(e) => Ok(SimpleOpResult { ok: false, audio_id: None, error: Some(e) }),
     }
 }
 
 #[tauri::command]
 async fn vk_delete_track(state: State<'_, AppState>, track: VkTrack) -> Result<SimpleOpResult, String> {
     match state.vk.delete_track(&track).await {
-        Ok(()) => Ok(SimpleOpResult { ok: true, error: None }),
-        Err(e) => Ok(SimpleOpResult { ok: false, error: Some(e) }),
+        Ok(()) => Ok(SimpleOpResult { ok: true, audio_id: None, error: None }),
+        Err(e) => Ok(SimpleOpResult { ok: false, audio_id: None, error: Some(e) }),
+    }
+}
+
+#[tauri::command]
+async fn vk_add_to_playlist(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+    owner_id: i64,
+    track: VkTrack,
+) -> Result<SimpleOpResult, String> {
+    match state.vk.add_to_playlist(playlist_id, owner_id, &track).await {
+        Ok(()) => Ok(SimpleOpResult { ok: true, audio_id: None, error: None }),
+        Err(e) => Ok(SimpleOpResult { ok: false, audio_id: None, error: Some(e) }),
+    }
+}
+
+#[tauri::command]
+async fn vk_create_playlist(
+    state: State<'_, AppState>,
+    title: String,
+    track: Option<VkTrack>,
+) -> Result<CreatePlaylistResult, String> {
+    match state.vk.create_playlist(&title, track.as_ref()).await {
+        Ok(playlist) => Ok(CreatePlaylistResult {
+            ok: true,
+            playlist: Some(playlist),
+            error: None,
+        }),
+        Err(e) => Ok(CreatePlaylistResult {
+            ok: false,
+            playlist: None,
+            error: Some(e),
+        }),
+    }
+}
+
+#[tauri::command]
+async fn vk_follow_playlist(
+    state: State<'_, AppState>,
+    owner_id: i64,
+    playlist_id: i64,
+    access_key: String,
+) -> Result<SimpleOpResult, String> {
+    match state
+        .vk
+        .follow_playlist(owner_id, playlist_id, &access_key)
+        .await
+    {
+        Ok(()) => Ok(SimpleOpResult { ok: true, audio_id: None, error: None }),
+        Err(e) => Ok(SimpleOpResult { ok: false, audio_id: None, error: Some(e) }),
+    }
+}
+
+#[tauri::command]
+async fn vk_delete_playlist(
+    state: State<'_, AppState>,
+    owner_id: i64,
+    playlist_id: i64,
+) -> Result<SimpleOpResult, String> {
+    match state.vk.delete_playlist(owner_id, playlist_id).await {
+        Ok(()) => Ok(SimpleOpResult { ok: true, audio_id: None, error: None }),
+        Err(e) => Ok(SimpleOpResult { ok: false, audio_id: None, error: Some(e) }),
+    }
+}
+
+#[tauri::command]
+async fn vk_search_artists(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<VkArtistSummary>, String> {
+    Ok(state.vk.search_artists(&query).await)
+}
+
+#[tauri::command]
+async fn vk_search_music_video(
+    state: State<'_, AppState>,
+    artist: String,
+    title: String,
+    duration: u64,
+) -> Result<VkVideoSearchResult, String> {
+    let mut res = state.vk.search_music_video(&artist, &title, duration).await;
+    for clip in &mut res.clips {
+        clip.video_url = state.proxy.resolve_media_url(&clip.video_url);
+        if !clip.thumbnail_url.is_empty()
+            && (clip.thumbnail_url.starts_with("http://") || clip.thumbnail_url.starts_with("https://"))
+        {
+            clip.thumbnail_url = state.proxy.proxy_url(&clip.thumbnail_url, false);
+        }
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+async fn pick_local_video(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Выберите видеофайл (MP4 / WebM / MOV / MKV)")
+            .add_filter("Видео", &["mp4", "webm", "mov", "mkv"])
+            .blocking_pick_file()
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(fp) = picked else {
+        return Ok(None);
+    };
+    Ok(file_path_to_string(fp).map(|p| state.proxy.local_url(&p)))
+}
+
+#[tauri::command]
+async fn vk_translate_lyrics(
+    lines: Vec<String>,
+    target_lang: Option<String>,
+) -> Result<Vec<String>, String> {
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tl = target_lang
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .unwrap_or_else(|| "ru".to_string());
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let mut out = vec![String::new(); lines.len()];
+    // Collect indices that have translatable non-Cyrillic letters
+    let mut pending_indices: Vec<usize> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let has_latin = trimmed.chars().any(|c| c.is_ascii_alphabetic());
+        let has_cyrillic = trimmed.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+        // Translate foreign lines (skip lines that are already predominantly Cyrillic unless mostly English)
+        let alpha_count = trimmed.chars().filter(|c| c.is_alphabetic()).count().max(1);
+        let cyr_count = trimmed
+            .chars()
+            .filter(|c| ('\u{0400}'..='\u{04FF}').contains(c))
+            .count();
+        if (has_latin && cyr_count * 2 < alpha_count) || (!has_cyrillic && trimmed.chars().any(|c| c.is_alphabetic())) {
+            pending_indices.push(i);
+        }
+    }
+
+    // Batch into chunks <= 1200 chars separated by newlines
+    let mut pos = 0;
+    while pos < pending_indices.len() {
+        let mut batch_idx: Vec<usize> = Vec::new();
+        let mut batch_text = String::new();
+        while pos < pending_indices.len() {
+            let idx = pending_indices[pos];
+            let l = lines[idx].trim();
+            if !batch_idx.is_empty() && batch_text.len() + l.len() + 1 > 1200 {
+                break;
+            }
+            if !batch_text.is_empty() {
+                batch_text.push('\n');
+            }
+            batch_text.push_str(l);
+            batch_idx.push(idx);
+            pos += 1;
+        }
+        if batch_idx.is_empty() {
+            break;
+        }
+        let url = format!(
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={tl}&dt=t&q={}",
+            urlencoding::encode(&batch_text)
+        );
+        let Ok(resp) = client.get(&url).send().await else {
+            continue;
+        };
+        let Ok(json) = resp.json::<serde_json::Value>().await else {
+            continue;
+        };
+        let mut joined = String::new();
+        if let Some(segs) = json.get(0).and_then(|v| v.as_array()) {
+            for seg in segs {
+                if let Some(part) = seg.get(0).and_then(|v| v.as_str()) {
+                    joined.push_str(part);
+                }
+            }
+        }
+        let parts: Vec<&str> = joined.split('\n').collect();
+        if parts.len() == batch_idx.len() {
+            for (k, &orig_idx) in batch_idx.iter().enumerate() {
+                let tr = parts[k].trim();
+                if !tr.is_empty() && tr.to_lowercase() != lines[orig_idx].trim().to_lowercase() {
+                    out[orig_idx] = tr.to_string();
+                }
+            }
+        } else {
+            // Fallback per-line if server merged/split newlines
+            for &orig_idx in &batch_idx {
+                let l = lines[orig_idx].trim();
+                let u = format!(
+                    "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={tl}&dt=t&q={}",
+                    urlencoding::encode(l)
+                );
+                if let Ok(r) = client.get(&u).send().await {
+                    if let Ok(j) = r.json::<serde_json::Value>().await {
+                        let mut s = String::new();
+                        if let Some(segs) = j.get(0).and_then(|v| v.as_array()) {
+                            for seg in segs {
+                                if let Some(part) = seg.get(0).and_then(|v| v.as_str()) {
+                                    s.push_str(part);
+                                }
+                            }
+                        }
+                        let tr = s.trim();
+                        if !tr.is_empty() && tr.to_lowercase() != l.to_lowercase() {
+                            out[orig_idx] = tr.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(out)
+}
+
+#[tauri::command]
+async fn vk_set_broadcast(
+    state: State<'_, AppState>,
+    audio_key: Option<String>,
+) -> Result<SimpleOpResult, String> {
+    match state.vk.set_broadcast(audio_key.as_deref()).await {
+        Ok(()) => Ok(SimpleOpResult { ok: true, audio_id: None, error: None }),
+        Err(e) => Ok(SimpleOpResult { ok: false, audio_id: None, error: Some(e) }),
     }
 }
 
@@ -348,8 +633,10 @@ fn downloads_import_files(state: State<'_, AppState>, file_paths: Vec<String>) -
 
 // --- Media / Tray / Discord sync ---
 #[tauri::command]
-fn media_report_state(state: State<'_, AppState>, track: Option<TrackState>) {
+fn media_report_state(app: AppHandle, state: State<'_, AppState>, track: Option<TrackState>) {
+    let is_playing = track.as_ref().map(|t| t.is_playing).unwrap_or(false);
     state.tray.update_track(track.as_ref());
+    state.thumbar.update_playing(&app, is_playing);
     state.discord.update_track(track);
 }
 
@@ -367,8 +654,8 @@ fn fck_update_settings(state: State<'_, AppState>, patch: FckCensorSettingsPatch
 #[tauri::command]
 async fn fck_refresh_db(state: State<'_, AppState>) -> Result<SimpleOpResult, String> {
     match state.fck.refresh_database().await {
-        Ok(()) => Ok(SimpleOpResult { ok: true, error: None }),
-        Err(e) => Ok(SimpleOpResult { ok: false, error: Some(e) }),
+        Ok(()) => Ok(SimpleOpResult { ok: true, audio_id: None, error: None }),
+        Err(e) => Ok(SimpleOpResult { ok: false, audio_id: None, error: Some(e) }),
     }
 }
 
@@ -463,12 +750,45 @@ fn settings_get(state: State<'_, AppState>) -> AppSettings {
     state.settings.get()
 }
 
+#[cfg(windows)]
+fn apply_windows_autostart(enabled: bool, start_minimized: bool) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    if enabled {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let exe_str = exe.to_string_lossy();
+        let value = if start_minimized {
+            format!("\"{exe_str}\" --minimized")
+        } else {
+            format!("\"{exe_str}\"")
+        };
+        let _ = std::process::Command::new("reg")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["add", RUN_KEY, "/v", "Vexa", "/t", "REG_SZ", "/d", &value, "/f"])
+            .status();
+    } else {
+        let _ = std::process::Command::new("reg")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["delete", RUN_KEY, "/v", "Vexa", "/f"])
+            .status();
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_windows_autostart(_enabled: bool, _start_minimized: bool) {}
+
 #[tauri::command]
 fn settings_update(app: AppHandle, state: State<'_, AppState>, patch: SettingsPatch) -> AppSettings {
     let (prev, next) = state.settings.update(patch);
     let _ = app.emit("settings:changed", &next);
     if next.api_domain != prev.api_domain {
         state.vk.set_api_domain(next.api_domain.clone());
+    }
+    if next.autostart != prev.autostart || next.start_minimized != prev.start_minimized {
+        apply_windows_autostart(next.autostart, next.start_minimized);
     }
     state.media_keys.set_enabled(&app, next.global_media_keys);
     state.discord.apply_settings(next.discord_rpc.clone());
@@ -693,6 +1013,7 @@ fn main() {
 
             let is_quitting = Arc::new(AtomicBool::new(false));
             let tray = Arc::new(TrayManager::new());
+            let thumbar = Arc::new(thumbar::ThumbarManager::new());
             if !is_smoke_test {
                 let _ = tray.init(&handle, Arc::clone(&is_quitting));
             }
@@ -706,8 +1027,14 @@ fn main() {
 
             if let Some(win) = app.get_webview_window("main") {
                 if !is_smoke_test {
+                    thumbar.init(&handle, &win);
                     window_state.restore_to_window(&win);
-                    let _ = win.show();
+                    let launch_hidden = std::env::args().any(|a| a == "--minimized")
+                        || (initial_settings.start_minimized
+                            && std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_err());
+                    if !launch_hidden {
+                        let _ = win.show();
+                    }
                 }
 
                 let ws_ev = Arc::clone(&window_state);
@@ -749,6 +1076,7 @@ fn main() {
                 vk,
                 discord,
                 tray,
+                thumbar,
                 media_keys,
                 window_state,
                 proxy: proxy_clone.clone(),
@@ -822,10 +1150,23 @@ fn main() {
             vk_popular,
             vk_artist_profile,
             vk_similar_tracks,
+            vk_wave_tracks,
+            vk_catalog,
+            vk_stream_mix_settings,
+            vk_stream_mix_audios,
             vk_resolve_audio,
             vk_lyrics,
             vk_add_track,
             vk_delete_track,
+            vk_add_to_playlist,
+            vk_create_playlist,
+            vk_follow_playlist,
+            vk_delete_playlist,
+            vk_search_artists,
+            vk_search_music_video,
+            pick_local_video,
+            vk_translate_lyrics,
+            vk_set_broadcast,
             downloads_save,
             downloads_list,
             downloads_delete,

@@ -22,36 +22,47 @@ import type {
   FckCensorSettings,
   FckCensorState,
   ManualOverride,
+  PinnedPlaylistItem,
   SettingsPatch,
   SleepTimerMode,
   ThemeInfo,
   VisualizerMode,
-  VkApiDomain,
   VkArtistProfile,
+  VkArtistSummary,
+  VkCatalogSubmix,
   VkLyricsResult,
+  VkMixCategory,
   VkPlaylist,
   VkTrack,
+  WaveConfig,
 } from '../shared/types';
+import { ArtistLinks } from './components/ArtistLinks';
 import { ArtistPage } from './components/ArtistPage';
 import { AudioVisualizer } from './components/AudioVisualizer';
-import { CommandPalette } from './components/CommandPalette';
-import { CustomLyricsModal } from './components/CustomLyricsModal';
 import { EqualizerModal } from './components/EqualizerModal';
 import { FocusNowPlaying } from './components/FocusNowPlaying';
+import { HomePage } from './components/HomePage';
+import {
+  M3Button,
+  M3ListGroup,
+  M3SectionHeader,
+  M3SwitchBanner,
+  M3SwitchRow,
+} from './components/M3Controls';
+import { SettingsPage } from './components/SettingsPage';
 import {
   IconBarChart,
   IconChevronLeft,
   IconChevronRight,
   IconClose,
-  IconCommand,
   IconDiscord,
   IconDownload,
-  IconFlame,
   IconFolder,
   IconFolderPlus,
   IconHeart,
   IconHeartFilled,
   IconHistory,
+  IconHome,
   IconLogOut,
   IconLyrics,
   IconMaximize,
@@ -74,8 +85,6 @@ import {
   IconShield,
   IconShuffle,
   IconSliders,
-  IconSparkles,
-  IconSwap,
   IconTrash,
   IconUpload,
   IconVolume,
@@ -83,22 +92,20 @@ import {
 } from './components/Icons';
 import { LoginScreen } from './components/LoginScreen';
 import { MiniPlayer } from './components/MiniPlayer';
-import { NowPlayingDrawer } from './components/NowPlayingDrawer';
+import { NowPlayingDrawer, type DrawerTab } from './components/NowPlayingDrawer';
 import { OverrideModal } from './components/OverrideModal';
-import { EMPTY_STATS, StatsPage, type ListeningStats } from './components/StatsPage';
+import { ShareCardModal } from './components/ShareCardModal';
+import { EMPTY_STATS, StatsPage, type ListeningStats, type PlayLogEntry } from './components/StatsPage';
 import { TrackContextMenu, type ContextMenuState } from './components/TrackContextMenu';
 import { TrackInfoModal } from './components/TrackInfoModal';
 import { TrackList } from './components/TrackList';
-import { PLAYBACK_RATES, useAudioEngine } from './player/useAudioEngine';
-import { extractCoverAccent } from './utils/coverColor';
+import { WaveSettingsModal, describeMixSettings } from './components/WaveSettingsModal';
+import { useAudioEngine } from './player/useAudioEngine';
+import { extractCoverAccent, extractCoverPalette } from './utils/coverColor';
+import { buildLibraryIndex, findLibraryMatch, isTrackInLibrary } from './utils/libraryMatch';
 import {
-  deleteCustomLyrics,
   findActiveLyricIndex,
-  getCustomLyrics,
   getSavedLyricOffset,
-  parseCustomLrcText,
-  saveCustomLyrics,
-  saveLyricOffset,
 } from './utils/lyricsHelper';
 
 function formatTime(sec: number): string {
@@ -128,6 +135,16 @@ const HISTORY_KEY = 'vkx_history';
 const SEARCH_HISTORY_KEY = 'vkx_search_history';
 const STATS_KEY = 'vkx_stats';
 const CUSTOM_PLAYLISTS_KEY = 'vkx_custom_playlists';
+const DISLIKED_KEY = 'vexa_disliked_tracks';
+const DISLIKED_META_KEY = 'vexa_disliked_meta';
+
+type DislikedMetaMap = Record<string, { title: string; artist: string }>;
+type NavSnapshot = {
+  page: AppPage;
+  playlist: VkPlaylist | null;
+  customPlId: string | null;
+  artist: { name: string; id?: string } | null;
+};
 
 function formatHoursShort(totalSec: number): string {
   const mins = Math.floor(totalSec / 60);
@@ -155,16 +172,77 @@ interface Toast {
 
 type SortMode = 'default' | 'title' | 'artist' | 'duration' | 'replaced';
 
+interface ActiveMixSession {
+  mixId: string;
+  entityId?: string;
+  title?: string;
+  settings?: Record<string, string[]>;
+  waveConfig?: WaveConfig;
+}
+
+const MIX_SETTINGS_KEY = 'vexa_vk_mix_v1';
+const ACTIVE_MIX_SESSION_KEY = 'vexa_active_mix_session_v1';
+const PINNED_PLAYLISTS_KEY = 'vexa_pinned_playlists_v1';
+const PLAY_LOG_KEY = 'vexa_play_log_v1';
+
 export function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const settingsRef = useRef<AppSettings | null>(null);
+  useEffect(() => { settingsRef.current = settings; }, [settings]);
+  const [pinnedPlaylists, setPinnedPlaylists] = useState<PinnedPlaylistItem[]>(() => {
+    const raw = readJsonStorage<PinnedPlaylistItem[]>(PINNED_PLAYLISTS_KEY, []);
+    return Array.isArray(raw) ? raw.slice(0, 6) : [];
+  });
+  const [playLog, setPlayLog] = useState<PlayLogEntry[]>(() => {
+    const raw = readJsonStorage<PlayLogEntry[]>(PLAY_LOG_KEY, []);
+    return Array.isArray(raw) ? raw.slice(-2000) : [];
+  });
+  const [ambientSlots, setAmbientSlots] = useState<[string, string]>(['', '']);
+  const [activeAmbientSlot, setActiveAmbientSlot] = useState<0 | 1>(0);
   const [themes, setThemes] = useState<ThemeInfo[]>([]);
   const [auth, setAuth] = useState<AuthState>({ authenticated: false, loading: true, user: null, profile: 'kate' });
-  const [page, setPage] = useState<AppPage>('my');
+  const [page, setPage] = useState<AppPage>('home');
   const [maximized, setMaximized] = useState(false);
   const [pinned, setPinned] = useState(false);
   const [miniMode, setMiniMode] = useState(false);
-  const [cmdOpen, setCmdOpen] = useState(false);
+  const [mixTitle, setMixTitle] = useState('Настроить VK Микс');
+  const [mixCategories, setMixCategories] = useState<VkMixCategory[]>([]);
+  const [mixSettings, setMixSettings] = useState<Record<string, string[]>>(() =>
+    readJsonStorage<Record<string, string[]>>(MIX_SETTINGS_KEY, {})
+  );
+  const [activeMixSession, setActiveMixSession] = useState<ActiveMixSession | null>(() =>
+    readJsonStorage<ActiveMixSession | null>(ACTIVE_MIX_SESSION_KEY, null)
+  );
+  const [waveLoading, setWaveLoading] = useState(false);
+  const [waveModalOpen, setWaveModalOpen] = useState(false);
+  const activeMixRef = useRef<ActiveMixSession | null>(activeMixSession);
+  const mixTopUpInFlightRef = useRef(false);
+  const mixTopUpBlockedAtIdxRef = useRef<number>(-1);
+  const engineQueueKeysRef = useRef<string[]>([]);
+  const waveReqIdRef = useRef(0);
+  useEffect(() => {
+    activeMixRef.current = activeMixSession;
+    try {
+      if (activeMixSession) {
+        localStorage.setItem(ACTIVE_MIX_SESSION_KEY, JSON.stringify(activeMixSession));
+      } else {
+        localStorage.removeItem(ACTIVE_MIX_SESSION_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeMixSession]);
   const [dynamicAccentHex, setDynamicAccentHex] = useState<string | null>(null);
+  const [coverPalette, setCoverPalette] = useState<[string, string, string, string] | null>(null);
+  const [shareCardTrack, setShareCardTrack] = useState<VkTrack | null>(null);
+  const [liveSearchOpen, setLiveSearchOpen] = useState(false);
+  const [liveSearchLoading, setLiveSearchLoading] = useState(false);
+  const [liveArtists, setLiveArtists] = useState<VkArtistSummary[]>([]);
+  const [liveTracks, setLiveTracks] = useState<VkTrack[]>([]);
+  const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
+  const liveSearchWrapRef = useRef<HTMLDivElement | null>(null);
+  const liveSearchReqRef = useRef(0);
+  const lastBroadcastKeyRef = useRef<string | null>(null);
   const [stats, setStats] = useState<ListeningStats>(() => {
     const saved = readJsonStorage<Partial<ListeningStats> | null>(STATS_KEY, null);
     if (
@@ -196,6 +274,36 @@ export function App() {
   const [artistLoading, setArtistLoading] = useState(false);
   const [artistStack, setArtistStack] = useState<Array<{ name: string; id?: string }>>([]);
 
+  // Disliked tracks (persistent exclusion from VK Mix & similar lists)
+  const [dislikedKeys, setDislikedKeys] = useState<Set<string>>(() => {
+    const arr = readJsonStorage<string[]>(DISLIKED_KEY, []);
+    return new Set(Array.isArray(arr) ? arr : []);
+  });
+  const [dislikedMeta, setDislikedMeta] = useState<DislikedMetaMap>(() =>
+    readJsonStorage<DislikedMetaMap>(DISLIKED_META_KEY, {})
+  );
+  const dislikedKeysRef = useRef<Set<string>>(dislikedKeys);
+  useEffect(() => {
+    dislikedKeysRef.current = dislikedKeys;
+  }, [dislikedKeys]);
+
+  // Navigation history (Mouse4/Mouse5 + playlist Back return page + Home scroll restore)
+  const [playlistReturnPage, setPlaylistReturnPage] = useState<AppPage>('playlists');
+  const homeScrollTopRef = useRef(0);
+  const prevPageRef = useRef<AppPage>(page);
+  const navBackRef = useRef<NavSnapshot[]>([]);
+  const navForwardRef = useRef<NavSnapshot[]>([]);
+  const lastNavSnapshotRef = useRef<NavSnapshot | null>(null);
+  const isNavRestoringRef = useRef(false);
+
+  // Misc UI polish states
+  const [showCustomCss, setShowCustomCss] = useState(false);
+  const [volTipVisible, setVolTipVisible] = useState(false);
+  const volTipTimerRef = useRef<number | null>(null);
+  const [playlistFilterText, setPlaylistFilterText] = useState('');
+  const [playlistSortMode, setPlaylistSortMode] = useState<SortMode>('default');
+  const [searchArtists, setSearchArtists] = useState<VkArtistSummary[]>([]);
+
   // Custom local playlists state
   const [customPlaylists, setCustomPlaylists] = useState<CustomPlaylist[]>(() =>
     readJsonStorage<CustomPlaylist[]>(CUSTOM_PLAYLISTS_KEY, [])
@@ -216,9 +324,12 @@ export function App() {
   const authEpochRef = useRef(0);
   const seekDragCleanupRef = useRef<(() => void) | null>(null);
   const eqTimerRef = useRef<number | null>(null);
+  const crossfadeTimerRef = useRef<number | null>(null);
+  const [prevCoverUrl, setPrevCoverUrl] = useState<string | null>(null);
+  const activeCoverRef = useRef<string>('');
+  const prevCoverTimerRef = useRef<number | null>(null);
   const [downloadingKeys, setDownloadingKeys] = useState<Set<string>>(() => new Set());
   const [infoTrack, setInfoTrack] = useState<VkTrack | null>(null);
-  const [lrcTarget, setLrcTarget] = useState<VkTrack | null>(null);
   const [downloadsFilter, setDownloadsFilter] = useState('');
   const [historyFilter, setHistoryFilter] = useState('');
   const [editingPlId, setEditingPlId] = useState<string | null>(null);
@@ -234,6 +345,7 @@ export function App() {
   const [sortMode, setSortMode] = useState<SortMode>('default');
 
   const [playlists, setPlaylists] = useState<VkPlaylist[]>([]);
+  const [playingPlaylistKey, setPlayingPlaylistKey] = useState<string | null>(null);
   const [activePlaylist, setActivePlaylist] = useState<VkPlaylist | null>(null);
   const [playlistTracks, setPlaylistTracks] = useState<VkTrack[]>([]);
   const [playlistOffset, setPlaylistOffset] = useState(0);
@@ -267,7 +379,7 @@ export function App() {
   const batchCancelRef = useRef(false);
 
   // Drawers, Modals & Popovers
-  const [drawerTab, setDrawerTab] = useState<'lyrics' | 'queue' | null>(null);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>(null);
   const [overrideTarget, setOverrideTarget] = useState<VkTrack | null>(null);
   const [eqOpen, setEqOpen] = useState(false);
   const [focusOpen, setFocusOpen] = useState(false);
@@ -362,6 +474,72 @@ export function App() {
       }
       return next;
     });
+    setPlayLog((prev) => {
+      const next = [...prev, { ts: Date.now(), track, seconds: Math.max(0, Math.round(track.duration || 0)) }].slice(-2000);
+      try {
+        localStorage.setItem(PLAY_LOG_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore quota
+      }
+      return next;
+    });
+  }, []);
+
+  const togglePinPlaylist = useCallback((item: PinnedPlaylistItem) => {
+    setPinnedPlaylists((prev) => {
+      const exists = prev.some((p) => p.key === item.key);
+      const next = exists
+        ? prev.filter((p) => p.key !== item.key)
+        : [item, ...prev].slice(0, 6);
+      try {
+        localStorage.setItem(PINNED_PLAYLISTS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      pushToast(exists ? 'Откреплено из бокового меню' : 'Закреплено в боковом меню', 'info');
+      return next;
+    });
+  }, [pushToast]);
+
+  const isPlaylistPinned = useCallback(
+    (key: string) => pinnedPlaylists.some((p) => p.key === key),
+    [pinnedPlaylists]
+  );
+
+  const handleBulkAddToQueue = useCallback((tracks: VkTrack[]) => {
+    engine.appendToQueue(tracks);
+    pushToast(`Добавлено в очередь: ${tracks.length}`, 'ok');
+  }, [pushToast]);
+
+  const handleBulkAddToCustomPlaylist = useCallback((plId: string, tracks: VkTrack[]) => {
+    saveCustomPlaylists(
+      customPlaylists.map((p) => {
+        if (p.id !== plId) return p;
+        const existing = new Set(p.tracks.map((t) => t.key));
+        const fresh = tracks.filter((t) => !existing.has(t.key));
+        return { ...p, tracks: [...p.tracks, ...fresh] };
+      })
+    );
+    pushToast(`Добавлено в подборку: ${tracks.length}`, 'ok');
+  }, [customPlaylists, pushToast]);
+
+  const handleBulkAddToVkPlaylist = useCallback(async (pl: VkPlaylist, tracks: VkTrack[]) => {
+    let ok = 0;
+    for (const tr of tracks.slice(0, 30)) {
+      const res = await window.vkDesktop.addToVkPlaylist(pl.playlistId, pl.ownerId, tr);
+      if (res.ok) ok += 1;
+    }
+    pushToast(`Добавлено в «${pl.title}»: ${ok} из ${Math.min(30, tracks.length)}`, ok > 0 ? 'ok' : 'err');
+    if (ok > 0) void loadPlaylists();
+  }, [pushToast]);
+
+  const handleBulkAddOrDelete = useCallback(async (tracks: VkTrack[], mode: 'library' | 'external' | 'offline') => {
+    let ok = 0;
+    for (const tr of tracks.slice(0, 40)) {
+      await handleAddOrDelete(tr, mode);
+      ok += 1;
+    }
+    if (ok > 0) pushToast(`Обработано треков: ${ok}`, 'ok');
   }, []);
 
   const saveSearchQuery = useCallback((query: string) => {
@@ -379,13 +557,48 @@ export function App() {
   }, []);
 
   const handleAutoWave = useCallback(async (lastTrack: VkTrack): Promise<VkTrack[]> => {
-    if (settings?.autoWave === false || lastTrack.localPath) return [];
-    const res = await window.vkDesktop.getSimilarTracks(lastTrack.key);
-    if (res.tracks.length > 0) {
-      pushToast(`≈ Автоволна добавила ${res.tracks.length} похожих треков`, 'info');
+    const curMix = activeMixRef.current;
+    const disliked = dislikedKeysRef.current;
+    const excludeKeys = [
+      ...engineQueueKeysRef.current.slice(-80),
+      ...Array.from(disliked).slice(-120),
+    ];
+    if (curMix) {
+      const res = curMix.waveConfig
+        ? await window.vkDesktop.getWaveTracks(curMix.waveConfig, excludeKeys)
+        : await window.vkDesktop.getStreamMixAudios(curMix.settings, 12, {
+            mixId: curMix.mixId,
+            entityId: curMix.entityId,
+            excludeKeys,
+          });
+      const fresh = res.tracks.filter((t) => !disliked.has(t.key));
+      if (fresh.length > 0) {
+        pushToast(`≈ ${curMix.title || 'VK Микс'} добавил ${fresh.length} треков`, 'info');
+      }
+      return fresh;
     }
-    return res.tracks;
-  }, [settings?.autoWave, pushToast]);
+    // #1 Autoplay similar tracks when queue ends (Spotify/Apple Music style)
+    if (
+      settingsRef.current?.autoplaySimilar === false ||
+      !lastTrack ||
+      lastTrack.isRadio ||
+      lastTrack.localPath
+    ) {
+      return [];
+    }
+    const excludeSet = new Set(excludeKeys);
+    excludeSet.add(lastTrack.key);
+    let res = await window.vkDesktop.getSimilarTracks(lastTrack.key);
+    let fresh = res.tracks.filter((t) => !excludeSet.has(t.key) && !disliked.has(t.key)).slice(0, 15);
+    if (fresh.length === 0) {
+      res = await window.vkDesktop.getRecommendations(0);
+      fresh = res.tracks.filter((t) => !excludeSet.has(t.key) && !disliked.has(t.key)).slice(0, 15);
+    }
+    if (fresh.length > 0) {
+      pushToast(`∞ Автопродолжение: +${fresh.length} похожих треков`, 'info');
+    }
+    return fresh;
+  }, [pushToast]);
 
   const currentEq: EqSettings = settings?.equalizer ?? DEFAULT_SETTINGS.equalizer;
   const visualizerEnabled = settings?.visualizer !== false;
@@ -397,8 +610,64 @@ export function App() {
     persistVolume,
     recordHistory,
     settings?.crossfadeSec ?? 0,
-    handleAutoWave
+    handleAutoWave,
+    Boolean(activeMixSession) || settings?.autoplaySimilar !== false,
+    Boolean(settings?.normalizeVolume)
   );
+
+  useEffect(() => {
+    engineQueueKeysRef.current = engine.state.queue.map((t) => t.key);
+  }, [engine.state.queue]);
+
+  // Proactive infinite VK Mix top-up: keep at least 12 upcoming tracks buffered (up to 120 in queue)
+  useEffect(() => {
+    if (!activeMixSession || !auth.authenticated) return;
+    const remaining = engine.state.queue.length - 1 - engine.state.currentIndex;
+    if (engine.state.queue.length === 0 || engine.state.queue.length >= 120 || remaining >= 12) return;
+    if (mixTopUpInFlightRef.current) return;
+    if (mixTopUpBlockedAtIdxRef.current === engine.state.currentIndex) return;
+
+    const reqId = waveReqIdRef.current;
+    const curIdx = engine.state.currentIndex;
+    const mixKey = `${activeMixSession.mixId}:${activeMixSession.entityId || ''}:${activeMixSession.title || ''}`;
+    const excludeKeys = [
+      ...engine.state.queue.map((t) => t.key).slice(-80),
+      ...Array.from(dislikedKeysRef.current).slice(-120),
+    ];
+    mixTopUpInFlightRef.current = true;
+    const fetchPromise = activeMixSession.waveConfig
+      ? window.vkDesktop.getWaveTracks(activeMixSession.waveConfig, excludeKeys)
+      : window.vkDesktop.getStreamMixAudios(activeMixSession.settings, 12, {
+          mixId: activeMixSession.mixId,
+          entityId: activeMixSession.entityId,
+          excludeKeys,
+        });
+    void fetchPromise
+      .then((res) => {
+        const cur = activeMixRef.current;
+        const curKey = cur ? `${cur.mixId}:${cur.entityId || ''}:${cur.title || ''}` : '';
+        if (waveReqIdRef.current !== reqId || curKey !== mixKey) return;
+        const fresh = res.tracks.filter((t) => !dislikedKeysRef.current.has(t.key));
+        if (fresh.length > 0) {
+          mixTopUpBlockedAtIdxRef.current = -1;
+          engine.appendToQueue(fresh);
+        } else {
+          mixTopUpBlockedAtIdxRef.current = curIdx;
+        }
+      })
+      .catch(() => {
+        mixTopUpBlockedAtIdxRef.current = curIdx;
+      })
+      .finally(() => {
+        mixTopUpInFlightRef.current = false;
+      });
+  }, [
+    activeMixSession,
+    auth.authenticated,
+    engine.state.queue.length,
+    engine.state.currentIndex,
+    engine.appendToQueue,
+  ]);
 
   // Initial load & listeners
   useEffect(() => {
@@ -427,7 +696,10 @@ export function App() {
 
     return () => {
       if (volTimerRef.current !== null) window.clearTimeout(volTimerRef.current);
+      if (volTipTimerRef.current !== null) window.clearTimeout(volTipTimerRef.current);
       if (eqTimerRef.current !== null) window.clearTimeout(eqTimerRef.current);
+      if (crossfadeTimerRef.current !== null) window.clearTimeout(crossfadeTimerRef.current);
+      if (prevCoverTimerRef.current !== null) window.clearTimeout(prevCoverTimerRef.current);
       seekDragCleanupRef.current?.();
       offSettings();
       offAuth();
@@ -466,36 +738,152 @@ export function App() {
     styleEl.textContent = [ext?.css || '', settings.customCss || ''].filter(Boolean).join('\n');
   }, [settings, themes, dynamicAccentHex]);
 
-  // Extract vibrant accent color from current track cover
+  // Extract vibrant accent color + 4-color gradient mesh palette from current track cover
+  // Keep previous accent until new one resolves so --accent morphs smoothly without flashing blue!
   useEffect(() => {
     const cover = engine.state.currentTrack?.coverUrl || '';
-    if (!settings || settings.dynamicAccent === false || !cover) {
+    if (!cover) {
       setDynamicAccentHex(null);
+      setCoverPalette(null);
       return;
     }
     let cancelled = false;
+    void extractCoverPalette(cover).then((pal) => {
+      if (!cancelled && pal) setCoverPalette(pal);
+    });
+    if (!settings || settings.dynamicAccent === false) {
+      setDynamicAccentHex(null);
+      return () => { cancelled = true; };
+    }
     void extractCoverAccent(cover).then((hex) => {
-      if (!cancelled) setDynamicAccentHex(hex);
+      if (!cancelled && hex) setDynamicAccentHex(hex);
     });
     return () => { cancelled = true; };
   }, [engine.state.currentTrack?.coverUrl, settings?.dynamicAccent]);
 
+  // Close live search popup automatically when switching pages
+  useEffect(() => {
+    setLiveSearchOpen(false);
+  }, [page]);
+
+  // #4 VK Music Status Broadcast (audio.setBroadcast)
+  useEffect(() => {
+    const enabled = Boolean(settings?.broadcastStatus);
+    const tr = engine.state.currentTrack;
+    const shouldBroadcast =
+      enabled &&
+      auth.authenticated &&
+      engine.state.isPlaying &&
+      Boolean(tr && !tr.localPath && !tr.isRadio);
+
+    if (shouldBroadcast && tr) {
+      if (lastBroadcastKeyRef.current !== tr.key) {
+        lastBroadcastKeyRef.current = tr.key;
+        void window.vkDesktop.setBroadcast(tr.key);
+      }
+    } else if (lastBroadcastKeyRef.current !== null) {
+      lastBroadcastKeyRef.current = null;
+      if (auth.authenticated) {
+        void window.vkDesktop.setBroadcast(null);
+      }
+    }
+  }, [
+    settings?.broadcastStatus,
+    auth.authenticated,
+    engine.state.currentTrack?.key,
+    engine.state.isPlaying,
+  ]);
+
+  // #9 Instant Live Search dropdown (debounced 260ms)
+  useEffect(() => {
+    if (!auth.authenticated || !liveSearchOpen) return;
+    const q = searchQuery.trim();
+    if (q.length < 2) {
+      setLiveArtists([]);
+      setLiveTracks([]);
+      setLiveSearchLoading(false);
+      return;
+    }
+    const reqId = ++liveSearchReqRef.current;
+    setLiveSearchLoading(true);
+    const timer = window.setTimeout(() => {
+      void Promise.all([
+        window.vkDesktop.searchArtists(q),
+        window.vkDesktop.search(q, 0),
+      ])
+        .then(([artists, tracksRes]) => {
+          if (liveSearchReqRef.current !== reqId) return;
+          setLiveArtists(artists.slice(0, 3));
+          setLiveTracks(tracksRes.tracks.slice(0, 5));
+        })
+        .catch(() => {
+          if (liveSearchReqRef.current !== reqId) return;
+          setLiveArtists([]);
+          setLiveTracks([]);
+        })
+        .finally(() => {
+          if (liveSearchReqRef.current === reqId) setLiveSearchLoading(false);
+        });
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, liveSearchOpen, auth.authenticated]);
+
+  useEffect(() => {
+    if (!liveSearchOpen) return;
+    const onDown = (e: globalThis.MouseEvent) => {
+      if (liveSearchWrapRef.current && !liveSearchWrapRef.current.contains(e.target as Node)) {
+        setLiveSearchOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [liveSearchOpen]);
+
+  // Smooth zero-jerk ping-pong ambient backdrop crossfade (waits for image decode before swapping!)
+  useEffect(() => {
+    const nextCover = engine.state.currentTrack?.coverUrl || '';
+    const oldCover = activeCoverRef.current;
+    if (nextCover === oldCover) return;
+    if (oldCover) {
+      setPrevCoverUrl(oldCover);
+      if (prevCoverTimerRef.current !== null) window.clearTimeout(prevCoverTimerRef.current);
+      prevCoverTimerRef.current = window.setTimeout(() => {
+        prevCoverTimerRef.current = null;
+        setPrevCoverUrl(null);
+      }, 650);
+    }
+    activeCoverRef.current = nextCover;
+    if (!nextCover) return;
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (cancelled) return;
+      setActiveAmbientSlot((cur) => {
+        const nextSlot: 0 | 1 = cur === 0 ? 1 : 0;
+        setAmbientSlots((prev) => {
+          const copy: [string, string] = [prev[0], prev[1]];
+          copy[nextSlot] = nextCover;
+          return copy;
+        });
+        return nextSlot;
+      });
+    };
+    img.src = nextCover;
+    return () => {
+      cancelled = true;
+    };
+  }, [engine.state.currentTrack?.coverUrl]);
+
   // Single shared lyrics fetch for Drawer, Focus Mode & Mini-Player (custom LRC takes priority)
   const loadLyricsForTrack = useCallback((track: VkTrack | null) => {
     const reqId = ++lyricsReqIdRef.current;
-    if (!track) {
+    if (!track || track.isRadio) {
       setLyrics(null);
       setLyricsLoading(false);
       setLyricOffsetMs(0);
       return;
     }
     setLyricOffsetMs(getSavedLyricOffset(track.key));
-    const customRaw = getCustomLyrics(track.key);
-    if (customRaw) {
-      setLyrics(parseCustomLrcText(customRaw));
-      setLyricsLoading(false);
-      return;
-    }
     setLyricsLoading(true);
     setLyrics(null);
     void window.vkDesktop.getLyrics(track).then((res) => {
@@ -616,25 +1004,29 @@ export function App() {
     engine,
     focusOpen,
     eqOpen,
+    waveModalOpen,
     overrideTarget,
     infoTrack,
-    lrcTarget,
     sleepMenuOpen,
     contextMenu,
-    cmdOpen,
+    liveSearchOpen,
+    shareCardTrack,
     miniMode,
     pushToast,
     toggleMiniMode: () => {},
+    toggleLikeCurrent: () => {},
+    dislikeCurrent: () => {},
   });
   keyStateRef.current.engine = engine;
   keyStateRef.current.focusOpen = focusOpen;
   keyStateRef.current.eqOpen = eqOpen;
+  keyStateRef.current.waveModalOpen = waveModalOpen;
   keyStateRef.current.overrideTarget = overrideTarget;
   keyStateRef.current.infoTrack = infoTrack;
-  keyStateRef.current.lrcTarget = lrcTarget;
   keyStateRef.current.sleepMenuOpen = sleepMenuOpen;
   keyStateRef.current.contextMenu = contextMenu;
-  keyStateRef.current.cmdOpen = cmdOpen;
+  keyStateRef.current.liveSearchOpen = liveSearchOpen;
+  keyStateRef.current.shareCardTrack = shareCardTrack;
   keyStateRef.current.miniMode = miniMode;
   keyStateRef.current.pushToast = pushToast;
 
@@ -654,17 +1046,16 @@ export function App() {
         searchInputRef.current?.focus();
         return;
       }
-      if (!s.miniMode && e.ctrlKey && e.code === 'KeyP' && !e.altKey && !e.metaKey) {
-        e.preventDefault();
-        setCmdOpen((v) => !v);
-        return;
-      }
       if (e.key === 'Escape') {
-        if (s.cmdOpen) setCmdOpen(false);
-        else if (s.contextMenu) setContextMenu(null);
-        else if (s.lrcTarget) setLrcTarget(null);
+        if (s.contextMenu) setContextMenu(null);
+        else if (s.liveSearchOpen) {
+          setLiveSearchOpen(false);
+          searchInputRef.current?.blur();
+        }
+        else if (s.shareCardTrack) setShareCardTrack(null);
         else if (s.infoTrack) setInfoTrack(null);
         else if (s.overrideTarget) setOverrideTarget(null);
+        else if (s.waveModalOpen) setWaveModalOpen(false);
         else if (s.eqOpen) setEqOpen(false);
         else if (s.sleepMenuOpen) setSleepMenuOpen(false);
         else if (s.focusOpen) setFocusOpen(false);
@@ -692,6 +1083,10 @@ export function App() {
           s.engine.setVolume(s.engine.state.volume - 0.05);
         } else if (e.code === 'KeyM') {
           s.engine.toggleMute();
+        } else if (e.code === 'KeyH') {
+          s.toggleLikeCurrent();
+        } else if (e.code === 'KeyD') {
+          s.dislikeCurrent();
         } else if (e.code === 'KeyS') {
           s.engine.toggleShuffle();
           s.pushToast(!s.engine.state.shuffle ? 'Перемешивание включено' : 'Перемешивание выключено', 'info');
@@ -731,6 +1126,26 @@ export function App() {
     setMyHasMore(res.hasMore);
     if (res.error) setMyError(res.error);
     setMyLoading(false);
+
+    // Automatically fetch remaining library pages in the background so heart/checkmark state is accurate everywhere
+    if (!append && res.hasMore && !res.error) {
+      let nextOff = res.nextOffset;
+      let more: boolean = res.hasMore;
+      let pages = 1;
+      while (more && pages < 8 && authEpochRef.current === epoch) {
+        await new Promise((r) => window.setTimeout(r, 150));
+        if (authEpochRef.current !== epoch) return;
+        const pageRes = await window.vkDesktop.getMyTracks(nextOff);
+        if (authEpochRef.current !== epoch) return;
+        if (pageRes.tracks.length === 0) break;
+        setMyTracks((prev) => dedupeTracks(prev, pageRes.tracks));
+        nextOff = pageRes.nextOffset;
+        more = pageRes.hasMore && !pageRes.error;
+        setMyOffset(nextOff);
+        setMyHasMore(more);
+        pages += 1;
+      }
+    }
   }, [myOffset, myLoading]);
 
   const loadPlaylists = useCallback(async () => {
@@ -795,22 +1210,70 @@ export function App() {
       setSearchQuery('');
       submittedSearchQueryRef.current = '';
       setSearchResults([]);
+      setSearchArtists([]);
       setSearchOffset(0);
       setSearchHasMore(false);
       setSearchLoading(false);
       setActiveArtist(null);
       setArtistProfile(null);
       setArtistStack([]);
+      setActiveMixSession(null);
+      activeMixRef.current = null;
+      setMixCategories([]);
       return;
     }
     void loadMyTracks(false);
     void loadPlaylists();
     void loadRecoms(false);
     void loadPopular(false);
+    void window.vkDesktop.getStreamMixSettings().then((res) => {
+      if (res.title) setMixTitle(res.title);
+      if (res.categories.length > 0) setMixCategories(res.categories);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.authenticated]);
 
-  const myTrackKeys = useMemo(() => new Set(myTracks.map((t) => t.key)), [myTracks]);
+  const libraryIndex = useMemo(() => buildLibraryIndex(myTracks), [myTracks]);
+  const myTrackKeys = libraryIndex.keys;
+  const checkInLibrary = useCallback(
+    (track: VkTrack | null | undefined) => isTrackInLibrary(track, libraryIndex),
+    [libraryIndex]
+  );
+  const editableVkPlaylists = useMemo(() => playlists.filter((p) => p.canEdit), [playlists]);
+  const playlistTotalSec = useMemo(
+    () => playlistTracks.reduce((sum, t) => sum + (Number(t.duration) || 0), 0),
+    [playlistTracks]
+  );
+
+  const filteredPlaylistTracks = useMemo(() => {
+    let list = playlistTracks;
+    const q = playlistFilterText.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (t) => t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q)
+      );
+    }
+    if (playlistSortMode === 'replaced') {
+      list = list.filter((t) => t.isReplaced);
+    } else if (playlistSortMode === 'title') {
+      list = [...list].sort((a, b) => a.title.localeCompare(b.title, 'ru'));
+    } else if (playlistSortMode === 'artist') {
+      list = [...list].sort((a, b) => a.artist.localeCompare(b.artist, 'ru'));
+    } else if (playlistSortMode === 'duration') {
+      list = [...list].sort((a, b) => b.duration - a.duration);
+    }
+    return list;
+  }, [playlistTracks, playlistFilterText, playlistSortMode]);
+
+  const dislikedItems = useMemo(
+    () =>
+      Array.from(dislikedKeys).map((key) => ({
+        key,
+        title: dislikedMeta[key]?.title || `Трек ${key}`,
+        artist: dislikedMeta[key]?.artist || 'Скрытый трек',
+      })),
+    [dislikedKeys, dislikedMeta]
+  );
 
   const filteredMyTracks = useMemo(() => {
     let list = myTracks;
@@ -865,19 +1328,6 @@ export function App() {
     return idx >= 0 ? lyrics.timestamps[idx].line : '';
   }, [lyrics, engine.state.currentTime, lyricOffsetMs]);
 
-  const allQuickTracks = useMemo(
-    () => [...myTracks, ...downloads, ...history],
-    [myTracks, downloads, history]
-  );
-
-  const handleLyricOffsetChange = useCallback((nextMs: number) => {
-    const clamped = Math.max(-5000, Math.min(5000, Math.round(nextMs)));
-    setLyricOffsetMs(clamped);
-    if (engine.state.currentTrack) {
-      saveLyricOffset(engine.state.currentTrack.key, clamped);
-    }
-  }, [engine.state.currentTrack]);
-
   const handleCopyLyrics = useCallback(() => {
     const text =
       lyrics && lyrics.timestamps.length >= 2
@@ -887,16 +1337,216 @@ export function App() {
     void navigator.clipboard?.writeText(text).then(() => pushToast('Текст песни скопирован', 'ok'));
   }, [lyrics, pushToast]);
 
+  const startVkMix = useCallback(
+    async (nextSettings: Record<string, string[]>, customLabel?: string) => {
+      if (!auth.authenticated) {
+        setPage('home');
+        return;
+      }
+      const reqId = ++waveReqIdRef.current;
+      mixTopUpInFlightRef.current = false;
+      mixTopUpBlockedAtIdxRef.current = -1;
+      setWaveLoading(true);
+      try {
+        const disliked = dislikedKeysRef.current;
+        const res = await window.vkDesktop.getStreamMixAudios(nextSettings, 12, {
+          mixId: 'common',
+          excludeKeys: Array.from(disliked).slice(-150),
+        });
+        if (waveReqIdRef.current !== reqId) return;
+        const filtered = res.tracks.filter((t) => !disliked.has(t.key));
+        if (filtered.length === 0) {
+          pushToast(res.error || 'Не удалось запустить VK Микс', 'err');
+          return;
+        }
+        const session: ActiveMixSession = {
+          mixId: 'common',
+          settings: nextSettings,
+          title: customLabel,
+        };
+        setActiveMixSession(session);
+        activeMixRef.current = session;
+        setPlayingPlaylistKey(null);
+        engine.playFromList(filtered, 0);
+        const chips = describeMixSettings(nextSettings, mixCategories);
+        const label = customLabel || (chips.length > 0 ? chips.join(', ') : '');
+        pushToast(`≈ VK Микс${label ? `: ${label}` : ''} (${filtered.length})`, 'ok');
+      } catch (err) {
+        if (waveReqIdRef.current === reqId) {
+          pushToast(err instanceof Error ? err.message : 'Ошибка VK Микс', 'err');
+        }
+      } finally {
+        if (waveReqIdRef.current === reqId) {
+          setWaveLoading(false);
+        }
+      }
+    },
+    [auth.authenticated, engine, mixCategories, pushToast]
+  );
+
+  const startWavePreset = useCallback(
+    async (cfg: WaveConfig, label: string) => {
+      if (!auth.authenticated) {
+        setPage('home');
+        return;
+      }
+      const reqId = ++waveReqIdRef.current;
+      mixTopUpInFlightRef.current = false;
+      mixTopUpBlockedAtIdxRef.current = -1;
+      setWaveLoading(true);
+      try {
+        const disliked = dislikedKeysRef.current;
+        const res = await window.vkDesktop.getWaveTracks(cfg, Array.from(disliked).slice(-150));
+        if (waveReqIdRef.current !== reqId) return;
+        const filtered = res.tracks.filter((t) => !disliked.has(t.key));
+        if (filtered.length === 0) {
+          pushToast(res.error || 'Не удалось подобрать треки', 'err');
+          return;
+        }
+        const session: ActiveMixSession = {
+          mixId: 'wave_preset',
+          entityId: cfg.genre || cfg.mood || cfg.seedArtist || label,
+          title: label,
+          waveConfig: cfg,
+        };
+        setActiveMixSession(session);
+        activeMixRef.current = session;
+        setPlayingPlaylistKey(null);
+        engine.playFromList(filtered, 0);
+        pushToast(`≈ ${label} (${filtered.length})`, 'ok');
+      } catch (err) {
+        if (waveReqIdRef.current === reqId) {
+          pushToast(err instanceof Error ? err.message : 'Ошибка запуска микса', 'err');
+        }
+      } finally {
+        if (waveReqIdRef.current === reqId) {
+          setWaveLoading(false);
+        }
+      }
+    },
+    [auth.authenticated, engine, pushToast]
+  );
+
+  const startSubmix = useCallback(
+    async (submix: VkCatalogSubmix) => {
+      if (!auth.authenticated) {
+        setPage('home');
+        return;
+      }
+      const reqId = ++waveReqIdRef.current;
+      mixTopUpInFlightRef.current = false;
+      mixTopUpBlockedAtIdxRef.current = -1;
+      setWaveLoading(true);
+      try {
+        const disliked = dislikedKeysRef.current;
+        const res = await window.vkDesktop.getStreamMixAudios(undefined, 12, {
+          mixId: submix.mixId,
+          entityId: submix.entityId,
+          excludeKeys: Array.from(disliked).slice(-150),
+        });
+        if (waveReqIdRef.current !== reqId) return;
+        const filtered = res.tracks.filter((t) => !disliked.has(t.key));
+        if (filtered.length === 0) {
+          pushToast(res.error || 'Не удалось запустить микс', 'err');
+          return;
+        }
+        const session: ActiveMixSession = {
+          mixId: submix.mixId,
+          entityId: submix.entityId,
+          title: submix.title,
+        };
+        setActiveMixSession(session);
+        activeMixRef.current = session;
+        setPlayingPlaylistKey(null);
+        engine.playFromList(filtered, 0);
+        pushToast(`≈ ${submix.title} (${filtered.length})`, 'ok');
+      } catch (err) {
+        if (waveReqIdRef.current === reqId) {
+          pushToast(err instanceof Error ? err.message : 'Ошибка запуска микса', 'err');
+        }
+      } finally {
+        if (waveReqIdRef.current === reqId) {
+          setWaveLoading(false);
+        }
+      }
+    },
+    [auth.authenticated, engine, pushToast]
+  );
+
+  const clearActiveWave = useCallback(() => {
+    setActiveMixSession(null);
+    activeMixRef.current = null;
+    mixTopUpInFlightRef.current = false;
+    mixTopUpBlockedAtIdxRef.current = -1;
+  }, []);
+
+  const playTracks = useCallback(
+    (tracks: VkTrack[], startIndex: number, playlistKey?: string | null) => {
+      clearActiveWave();
+      setPlayingPlaylistKey(playlistKey ?? null);
+      engine.playFromList(tracks, startIndex);
+    },
+    [clearActiveWave, engine]
+  );
+
+  const shuffleTracks = useCallback(
+    (tracks: VkTrack[], playlistKey?: string | null) => {
+      clearActiveWave();
+      setPlayingPlaylistKey(playlistKey ?? null);
+      engine.playShuffled(tracks);
+    },
+    [clearActiveWave, engine]
+  );
+
+  const playPlaylistNow = useCallback(
+    async (pl: VkPlaylist) => {
+      if (playingPlaylistKey === pl.key && engine.state.queue.length > 0) {
+        engine.togglePlayPause();
+        return;
+      }
+      const res = await window.vkDesktop.getPlaylistTracks(
+        pl.ownerId,
+        pl.playlistId,
+        pl.accessHash,
+        0
+      );
+      if (res.tracks.length > 0) {
+        clearActiveWave();
+        setPlayingPlaylistKey(pl.key);
+        engine.playFromList(res.tracks, 0);
+      } else {
+        pushToast(res.error || 'В плейлисте нет доступных треков', 'info');
+      }
+    },
+    [clearActiveWave, engine, playingPlaylistKey, pushToast]
+  );
+
+  const persistMixSettings = useCallback((next: Record<string, string[]>) => {
+    setMixSettings(next);
+    try {
+      localStorage.setItem(MIX_SETTINGS_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore quota errors
+    }
+  }, []);
+
+  const resetMixSettings = useCallback(() => {
+    persistMixSettings({});
+    setActiveMixSession(null);
+    activeMixRef.current = null;
+    mixTopUpInFlightRef.current = false;
+    pushToast('Настройки VK Микс сброшены', 'info');
+  }, [persistMixSettings, pushToast]);
+
   const toggleMiniMode = useCallback(async () => {
     const next = await window.vkDesktop.setMiniMode(!miniMode);
     setMiniMode(next);
     if (next) {
       setFocusOpen(false);
       setEqOpen(false);
-      setCmdOpen(false);
+      setWaveModalOpen(false);
       setOverrideTarget(null);
       setInfoTrack(null);
-      setLrcTarget(null);
       setContextMenu(null);
       setSleepMenuOpen(false);
     } else {
@@ -920,18 +1570,34 @@ export function App() {
     }, 180);
   }, []);
 
+  const updateCrossfadeOptimistic = useCallback((nextSec: number) => {
+    const safe = Math.max(0, Math.min(12, Math.round(nextSec)));
+    setSettings((prev) => (prev ? { ...prev, crossfadeSec: safe } : prev));
+    if (crossfadeTimerRef.current !== null) window.clearTimeout(crossfadeTimerRef.current);
+    crossfadeTimerRef.current = window.setTimeout(() => {
+      crossfadeTimerRef.current = null;
+      void window.vkDesktop.updateSettings({ crossfadeSec: safe }).then(setSettings);
+    }, 150);
+  }, []);
+
   const runSearch = useCallback(
     async (query: string, append = false) => {
       if (append && searchLoading) return;
       const q = (append ? submittedSearchQueryRef.current : query).trim();
       setPage('search');
       if (!q) return;
+      const reqId = ++searchReqIdRef.current;
+      const epoch = authEpochRef.current;
       if (!append) {
         submittedSearchQueryRef.current = q;
         saveSearchQuery(q);
+        setSearchArtists([]);
+        void window.vkDesktop.searchArtists(q).then((artists) => {
+          if (searchReqIdRef.current === reqId && authEpochRef.current === epoch) {
+            setSearchArtists(artists);
+          }
+        });
       }
-      const reqId = ++searchReqIdRef.current;
-      const epoch = authEpochRef.current;
       setSearchLoading(true);
       const offset = append ? searchOffset : 0;
       const res = await window.vkDesktop.search(q, offset);
@@ -990,17 +1656,93 @@ export function App() {
 
   const startTrackRadio = useCallback(
     async (track: VkTrack) => {
-      pushToast(`Запускаю волну по «${track.title}»...`, 'info');
+      pushToast(`Запускаю микс по «${track.title}»...`, 'info');
       const res = await window.vkDesktop.getSimilarTracks(track.key);
-      if (res.tracks.length > 0) {
-        engine.playFromList([track, ...res.tracks.filter((t) => t.key !== track.key)], 0);
-        pushToast(`Волна: ${res.tracks.length} похожих треков`, 'ok');
+      const filtered = res.tracks.filter((t) => t.key !== track.key && !dislikedKeysRef.current.has(t.key));
+      if (filtered.length > 0) {
+        setPlayingPlaylistKey(null);
+        engine.playFromList([track, ...filtered], 0);
+        pushToast(`Микс: ${filtered.length} похожих треков`, 'ok');
       } else {
         pushToast(res.error || 'Похожие треки не найдены', 'err');
       }
     },
     [engine, pushToast]
   );
+
+  const handleDislikeTrack = useCallback(
+    (track: VkTrack) => {
+      if (track.isRadio || track.localPath) return;
+      setDislikedKeys((prev) => {
+        const next = new Set(prev);
+        next.add(track.key);
+        const trimmed = Array.from(next).slice(-300);
+        try {
+          localStorage.setItem(DISLIKED_KEY, JSON.stringify(trimmed));
+        } catch {
+          // Ignore storage errors
+        }
+        return new Set(trimmed);
+      });
+      setDislikedMeta((prev) => {
+        const next: DislikedMetaMap = {
+          ...prev,
+          [track.key]: { title: track.title, artist: track.artist },
+        };
+        try {
+          localStorage.setItem(DISLIKED_META_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage errors
+        }
+        return next;
+      });
+      const qIdx = engine.state.queue.findIndex((t) => t.key === track.key);
+      if (qIdx >= 0) {
+        engine.removeFromQueue(qIdx);
+      }
+      pushToast(`Скрыто: «${track.title}»`, 'info');
+    },
+    [engine, pushToast]
+  );
+
+  const handleRestoreDisliked = useCallback(
+    (key: string) => {
+      setDislikedKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        try {
+          localStorage.setItem(DISLIKED_KEY, JSON.stringify(Array.from(next)));
+        } catch {
+          // Ignore storage errors
+        }
+        return next;
+      });
+      setDislikedMeta((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        try {
+          localStorage.setItem(DISLIKED_META_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage errors
+        }
+        return next;
+      });
+      pushToast('Трек возвращён в рекомендации', 'ok');
+    },
+    [pushToast]
+  );
+
+  const handleClearDisliked = useCallback(() => {
+    setDislikedKeys(new Set());
+    setDislikedMeta({});
+    try {
+      localStorage.removeItem(DISLIKED_KEY);
+      localStorage.removeItem(DISLIKED_META_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    pushToast('Список скрытых треков очищен', 'info');
+  }, [pushToast]);
 
   const saveCustomPlaylists = useCallback((next: CustomPlaylist[]) => {
     setCustomPlaylists(next);
@@ -1057,14 +1799,97 @@ export function App() {
     pushToast('Подборка удалена', 'info');
   };
 
-  // Scroll stage back to top & reset inline playlist rename on route transitions
+  // Save/restore Home scroll position & track navigation history for Mouse4/Mouse5
   useEffect(() => {
-    stageRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+    const snap: NavSnapshot = {
+      page,
+      playlist: activePlaylist,
+      customPlId: activeCustomPlId,
+      artist: activeArtist,
+    };
+    const prevSnap = lastNavSnapshotRef.current;
+    if (prevSnap && !isNavRestoringRef.current) {
+      const same =
+        prevSnap.page === snap.page &&
+        prevSnap.playlist?.key === snap.playlist?.key &&
+        prevSnap.customPlId === snap.customPlId &&
+        prevSnap.artist?.name === snap.artist?.name;
+      if (!same) {
+        navBackRef.current = [...navBackRef.current.slice(-24), prevSnap];
+        navForwardRef.current = [];
+      }
+    }
+    isNavRestoringRef.current = false;
+    lastNavSnapshotRef.current = snap;
+
+    const prevPage = prevPageRef.current;
+    prevPageRef.current = page;
+    if (page === 'home' && prevPage !== 'home') {
+      const targetY = homeScrollTopRef.current;
+      requestAnimationFrame(() => {
+        stageRef.current?.scrollTo({ top: targetY, behavior: 'auto' });
+      });
+    } else if (prevPage !== page || activePlaylist?.key || activeArtist?.name || activeCustomPlId) {
+      stageRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+    }
     setEditingPlId(null);
-  }, [page, activePlaylist?.key, activeArtist?.name, activeCustomPlId]);
+  }, [page, activePlaylist, activeArtist, activeCustomPlId]);
+
+  useEffect(() => {
+    const applySnapshot = (snap: NavSnapshot) => {
+      isNavRestoringRef.current = true;
+      if (page === 'home' && snap.page !== 'home') {
+        homeScrollTopRef.current = stageRef.current?.scrollTop ?? 0;
+      }
+      setPage(snap.page);
+      setActivePlaylist(snap.playlist);
+      setActiveCustomPlId(snap.customPlId);
+      setActiveArtist(snap.artist);
+      if (snap.playlist) {
+        void openPlaylist(snap.playlist, false);
+      }
+      if (snap.artist) {
+        void openArtistCard(snap.artist.name, snap.artist.id, false);
+      }
+    };
+    const onMouseUp = (e: globalThis.MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        const prev = navBackRef.current.pop();
+        if (prev && lastNavSnapshotRef.current) {
+          navForwardRef.current.push(lastNavSnapshotRef.current);
+          applySnapshot(prev);
+        }
+      } else if (e.button === 4) {
+        e.preventDefault();
+        const next = navForwardRef.current.pop();
+        if (next && lastNavSnapshotRef.current) {
+          navBackRef.current.push(lastNavSnapshotRef.current);
+          applySnapshot(next);
+        }
+      }
+    };
+    window.addEventListener('mouseup', onMouseUp);
+    return () => window.removeEventListener('mouseup', onMouseUp);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
 
   const isFileDrag = (e: DragEvent<HTMLDivElement>) =>
     Array.from(e.dataTransfer?.types ?? []).includes('Files');
+
+  const isTrackDrag = (e: DragEvent<HTMLElement>) =>
+    Array.from(e.dataTransfer?.types ?? []).includes('application/x-vexa-track');
+
+  const extractDraggedTrack = (e: DragEvent<HTMLElement>): VkTrack | null => {
+    try {
+      const raw = e.dataTransfer?.getData('application/x-vexa-track');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as VkTrack;
+      return parsed && parsed.key ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
 
   const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
     if (!isFileDrag(e)) return;
@@ -1142,6 +1967,8 @@ export function App() {
       setPlaylistTracks([]);
       setPlaylistOffset(0);
       setPlaylistHasMore(false);
+      setPlaylistFilterText('');
+      setPlaylistSortMode('default');
     }
     const offset = append ? playlistOffset : 0;
     const res = await window.vkDesktop.getPlaylistTracks(pl.ownerId, pl.playlistId, pl.accessHash, offset);
@@ -1178,11 +2005,25 @@ export function App() {
   };
 
   const handleCycleVisualizerMode = () => {
-    const order: VisualizerMode[] = ['bars', 'wave', 'halo'];
+    const order: VisualizerMode[] = ['bars', 'wave', 'halo', 'mirror'];
     const next = order[(order.indexOf(visualizerMode) + 1) % order.length];
     void updateSettings({ visualizerMode: next });
-    const labels: Record<VisualizerMode, string> = { bars: 'Спектр', wave: 'Волна', halo: 'Ореол' };
+    const labels: Record<VisualizerMode, string> = {
+      bars: 'Спектр',
+      wave: 'Волна',
+      halo: 'Ореол',
+      mirror: 'Зеркало',
+    };
     pushToast(`Визуализатор: ${labels[next]}`, 'info');
+  };
+
+  const showVolTipTemporarily = () => {
+    setVolTipVisible(true);
+    if (volTipTimerRef.current !== null) window.clearTimeout(volTipTimerRef.current);
+    volTipTimerRef.current = window.setTimeout(() => {
+      volTipTimerRef.current = null;
+      setVolTipVisible(false);
+    }, 1100);
   };
 
   const handleExportBackup = async () => {
@@ -1288,10 +2129,14 @@ export function App() {
       }
       return;
     }
-    if (mode === 'library' || (mode === 'external' && myTrackKeys.has(track.key))) {
-      const res = await window.vkDesktop.deleteTrack(track);
+    const matched = findLibraryMatch(track, libraryIndex);
+    if (mode === 'library' || (mode === 'external' && matched)) {
+      const target = matched ?? track;
+      const res = await window.vkDesktop.deleteTrack(target);
       if (res.ok) {
-        setMyTracks((prev) => prev.filter((t) => t.key !== track.key));
+        setMyTracks((prev) =>
+          prev.filter((t) => t.key !== track.key && t.key !== target.key)
+        );
         pushToast('Трек удалён из библиотеки', 'info');
       } else {
         pushToast(res.error || 'Не удалось удалить трек', 'err');
@@ -1299,12 +2144,37 @@ export function App() {
     } else {
       const res = await window.vkDesktop.addTrack(track);
       if (res.ok) {
-        setMyTracks((prev) => (prev.some((t) => t.key === track.key) ? prev : [{ ...track, isInLibrary: true }, ...prev]));
+        const nextOwner = res.audioId && auth.user?.id ? auth.user.id : track.ownerId;
+        const nextAudio = res.audioId ?? track.audioId;
+        const nextKey = res.audioId && auth.user?.id ? `${auth.user.id}_${res.audioId}` : track.key;
+        const addedTrack: VkTrack = {
+          ...track,
+          ownerId: nextOwner,
+          audioId: nextAudio,
+          key: nextKey,
+          isInLibrary: true,
+        };
+        setMyTracks((prev) =>
+          prev.some((t) => t.key === addedTrack.key || t.key === track.key)
+            ? prev
+            : [addedTrack, ...prev]
+        );
         pushToast('Добавлено в «Мою музыку»', 'ok');
       } else {
         pushToast(res.error || 'Не удалось добавить трек', 'err');
       }
     }
+  };
+
+  keyStateRef.current.toggleLikeCurrent = () => {
+    const tr = engine.state.currentTrack;
+    if (!tr || tr.localPath || tr.isRadio || !auth.authenticated) return;
+    void handleAddOrDelete(tr, checkInLibrary(tr) ? 'library' : 'external');
+  };
+  keyStateRef.current.dislikeCurrent = () => {
+    const tr = engine.state.currentTrack;
+    if (!tr || tr.localPath || tr.isRadio) return;
+    handleDislikeTrack(tr);
   };
 
   const refreshVisibleTracks = useCallback(() => {
@@ -1355,20 +2225,13 @@ export function App() {
     pushToast(next ? 'Окно закреплено поверх всех' : 'Закрепление снято', 'info');
   };
 
-  const cyclePlaybackRate = () => {
-    const idx = PLAYBACK_RATES.indexOf(engine.state.playbackRate as (typeof PLAYBACK_RATES)[number]);
-    const next = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length];
-    engine.setPlaybackRate(next);
-    pushToast(`Скорость: ${next}x`, 'info');
-  };
-
   const openContextMenu = (track: VkTrack, x: number, y: number, mode: 'library' | 'external' | 'offline') => {
     setContextMenu({
       track,
       x,
       y,
       mode,
-      inLibrary: myTrackKeys.has(track.key),
+      inLibrary: checkInLibrary(track),
     });
   };
 
@@ -1428,7 +2291,13 @@ export function App() {
       : 0;
   const fckOn = Boolean(fck?.installed && fck.settings.enabled);
   const isMusicPage =
-    page === 'my' || page === 'playlists' || page === 'search' || page === 'recoms' || page === 'popular' || page === 'artist';
+    page === 'home' ||
+    page === 'my' ||
+    page === 'playlists' ||
+    page === 'search' ||
+    page === 'recoms' ||
+    page === 'popular' ||
+    page === 'artist';
 
   const remoteCount = Number(fck?.remoteMeta?.count ?? 0);
   const yMatchable = Number(fck?.yandexMeta?.matchable ?? 0);
@@ -1452,6 +2321,13 @@ export function App() {
         duration={engine.state.duration}
         activeLyric={activeMiniLyric}
         visualizerEnabled={visualizerEnabled}
+        visualizerMode={visualizerMode}
+        isInLibrary={Boolean(engine.state.currentTrack && checkInLibrary(engine.state.currentTrack))}
+        onToggleLike={() => {
+          const tr = engine.state.currentTrack;
+          if (!tr || tr.isRadio || tr.localPath) return;
+          void handleAddOrDelete(tr, checkInLibrary(tr) ? 'library' : 'external');
+        }}
         getAnalyser={engine.getAnalyser}
         volume={engine.state.muted ? 0 : engine.state.volume}
         onVolumeChange={engine.setVolume}
@@ -1482,12 +2358,16 @@ export function App() {
         <span className="aurora-orb orb-1" />
         <span className="aurora-orb orb-2" />
       </div>
-      {engine.state.currentTrack?.coverUrl && (
-        <div
-          className="ambient-backdrop"
-          style={{ backgroundImage: `url("${engine.state.currentTrack.coverUrl}")` }}
-        />
-      )}
+      <div
+        className={`ambient-backdrop ${activeAmbientSlot === 0 && ambientSlots[0] ? 'visible' : ''}`}
+        style={ambientSlots[0] ? { backgroundImage: `url("${ambientSlots[0]}")` } : undefined}
+        aria-hidden="true"
+      />
+      <div
+        className={`ambient-backdrop ${activeAmbientSlot === 1 && ambientSlots[1] ? 'visible' : ''}`}
+        style={ambientSlots[1] ? { backgroundImage: `url("${ambientSlots[1]}")` } : undefined}
+        aria-hidden="true"
+      />
       {dragActive && (
         <div className="drop-overlay">
           <div className="drop-card">
@@ -1516,35 +2396,101 @@ export function App() {
             <span>Vexa</span>
           </div>
           {auth.authenticated && (
-            <form className="tb-search" onSubmit={(e) => handleSearch(e)}>
-              <IconSearch size={14} />
-              <input
-                ref={searchInputRef}
-                placeholder="Поиск треков и артистов... (Ctrl+K)"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-            </form>
+            <div className="tb-search-wrap" ref={liveSearchWrapRef}>
+              <form
+                className="tb-search"
+                onSubmit={(e) => {
+                  setLiveSearchOpen(false);
+                  handleSearch(e);
+                }}
+              >
+                <IconSearch size={14} />
+                <input
+                  ref={searchInputRef}
+                  placeholder="Поиск треков и артистов... (Ctrl+K)"
+                  value={searchQuery}
+                  onFocus={() => setLiveSearchOpen(true)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setLiveSearchOpen(true);
+                  }}
+                />
+              </form>
+              {liveSearchOpen && searchQuery.trim().length >= 2 && (
+                <div className="live-search-pop">
+                  {liveSearchLoading && liveArtists.length === 0 && liveTracks.length === 0 ? (
+                    <div className="live-search-empty">Ищем...</div>
+                  ) : liveArtists.length === 0 && liveTracks.length === 0 ? (
+                    <div className="live-search-empty">Ничего не найдено</div>
+                  ) : (
+                    <>
+                      {liveArtists.length > 0 && (
+                        <div className="live-search-artists">
+                          {liveArtists.map((a) => (
+                            <button
+                              key={a.id || a.name}
+                              type="button"
+                              className="live-search-artist"
+                              onClick={() => {
+                                setLiveSearchOpen(false);
+                                handleArtistClick(a.name, a.id);
+                              }}
+                            >
+                              {a.photoUrl ? (
+                                <img src={a.photoUrl} alt="" />
+                              ) : (
+                                <span className="live-search-avatar-fb">{a.name.slice(0, 1)}</span>
+                              )}
+                              <span>{a.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {liveTracks.length > 0 && (
+                        <div className="live-search-tracks">
+                          {liveTracks.map((t, ti) => (
+                            <button
+                              key={t.key}
+                              type="button"
+                              className="live-search-track"
+                              onClick={() => {
+                                setLiveSearchOpen(false);
+                                playTracks(liveTracks, ti);
+                              }}
+                            >
+                              {t.coverUrl ? (
+                                <img src={t.coverUrl} alt="" />
+                              ) : (
+                                <span className="live-search-cover-fb"><IconMusic size={14} /></span>
+                              )}
+                              <span className="live-search-track-meta">
+                                <span className="live-search-track-title">{t.title}</span>
+                                <span className="live-search-track-artist">{t.artist}</span>
+                              </span>
+                              <span className="live-search-track-dur">{formatTime(t.duration)}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        className="live-search-all"
+                        onClick={() => {
+                          setLiveSearchOpen(false);
+                          void runSearch(searchQuery, false);
+                        }}
+                      >
+                        Показать все результаты →
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           )}
         </div>
 
         <div className="tb-right">
-          {engine.state.currentTrack && (
-            <button
-              className="tb-now-pill"
-              title="Открыть караоке-плеер (F)"
-              onClick={() => setFocusOpen(true)}
-            >
-              {engine.state.isPlaying ? (
-                <span className="eq-bars mini"><span /><span /><span /></span>
-              ) : (
-                <IconPlay size={10} />
-              )}
-              <span className="tb-now-text">
-                {engine.state.currentTrack.artist} — {engine.state.currentTrack.title}
-              </span>
-            </button>
-          )}
           {updateInfo?.available && updateInfo.version && (
             <button
               className="tb-update-pill"
@@ -1566,22 +2512,7 @@ export function App() {
             </button>
           )}
 
-          <button
-            className={`tb-fck-pill ${page === 'fckcensor' ? 'active' : ''}`}
-            onClick={() => setPage('fckcensor')}
-          >
-            <span className={`dot ${fckUpdating ? 'warn' : fckOn ? 'ok' : 'off'}`} />
-            FckCensor {fck?.version ? `v${fck.version}` : ''}
-          </button>
-
           <div className="win-controls">
-            <button
-              className="win-btn"
-              title="Командная палитра (Ctrl+P)"
-              onClick={() => setCmdOpen(true)}
-            >
-              <IconCommand size={13} />
-            </button>
             <button
               className="win-btn"
               title="Мини-плеер (Ctrl+M)"
@@ -1633,20 +2564,53 @@ export function App() {
 
           <nav className="sb-nav">
             {[
+              { id: 'home' as const, label: 'Главная', icon: <IconHome size={17} /> },
               { id: 'my' as const, label: 'Моя музыка', icon: <IconMusic size={17} /> },
               { id: 'playlists' as const, label: 'Плейлисты', icon: <IconPlaylists size={17} /> },
-              { id: 'search' as const, label: 'Поиск', icon: <IconSearch size={17} /> },
-              { id: 'recoms' as const, label: 'Рекомендации', icon: <IconSparkles size={17} /> },
-              { id: 'popular' as const, label: 'Чарты', icon: <IconFlame size={17} /> },
               { id: 'history' as const, label: 'История', icon: <IconHistory size={17} /> },
               { id: 'stats' as const, label: 'Статистика', icon: <IconBarChart size={17} /> },
               { id: 'downloads' as const, label: 'Скачанные', icon: <IconDownload size={17} /> },
             ].map((item) => (
               <button
                 key={item.id}
-                className={`sb-item ${page === item.id ? 'active' : ''}`}
+                className={`sb-item ${page === item.id ? 'active' : ''} ${item.id === 'my' && dragOverTarget === 'sb-my' ? 'drop-target-over' : ''}`}
                 title={collapsed ? item.label : undefined}
+                onDragOver={
+                  item.id === 'my'
+                    ? (e) => {
+                        if (!isTrackDrag(e)) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'copy';
+                        if (dragOverTarget !== 'sb-my') setDragOverTarget('sb-my');
+                      }
+                    : undefined
+                }
+                onDragLeave={
+                  item.id === 'my'
+                    ? () => {
+                        if (dragOverTarget === 'sb-my') setDragOverTarget(null);
+                      }
+                    : undefined
+                }
+                onDrop={
+                  item.id === 'my'
+                    ? (e) => {
+                        const track = extractDraggedTrack(e);
+                        setDragOverTarget(null);
+                        if (!track) return;
+                        e.preventDefault();
+                        if (checkInLibrary(track)) {
+                          pushToast('Трек уже в «Моей музыке»', 'info');
+                        } else {
+                          void handleAddOrDelete(track, 'external');
+                        }
+                      }
+                    : undefined
+                }
                 onClick={() => {
+                  if (page === 'home' && item.id !== 'home') {
+                    homeScrollTopRef.current = stageRef.current?.scrollTop ?? 0;
+                  }
                   setPage(item.id);
                   if (item.id === 'playlists') {
                     setActivePlaylist(null);
@@ -1665,6 +2629,106 @@ export function App() {
                 )}
               </button>
             ))}
+
+            {/* #2 Pinned Playlists in Sidebar */}
+            {auth.authenticated && pinnedPlaylists.length > 0 && (
+              <div className="sb-pinned-section">
+                {!collapsed && <div className="sb-section sb-pinned-label">ЗАКРЕПЛЁННЫЕ</div>}
+                {pinnedPlaylists.map((pin) => {
+                  const isPinPlaying = playingPlaylistKey === pin.key && engine.state.isPlaying;
+                  const canDrop =
+                    pin.kind === 'custom' || Boolean(pin.vkPlaylist?.canEdit);
+                  return (
+                    <div
+                      key={pin.key}
+                      className={`sb-item sb-pinned-item ${isPinPlaying ? 'active' : ''} ${dragOverTarget === `pin:${pin.key}` ? 'drop-target-over' : ''}`}
+                      title={collapsed ? pin.title : undefined}
+                      onDragOver={
+                        canDrop
+                          ? (e) => {
+                              if (!isTrackDrag(e)) return;
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = 'copy';
+                              if (dragOverTarget !== `pin:${pin.key}`) setDragOverTarget(`pin:${pin.key}`);
+                            }
+                          : undefined
+                      }
+                      onDragLeave={
+                        canDrop
+                          ? () => {
+                              if (dragOverTarget === `pin:${pin.key}`) setDragOverTarget(null);
+                            }
+                          : undefined
+                      }
+                      onDrop={
+                        canDrop
+                          ? (e) => {
+                              const track = extractDraggedTrack(e);
+                              setDragOverTarget(null);
+                              if (!track) return;
+                              e.preventDefault();
+                              if (pin.kind === 'custom' && pin.customId) {
+                                addTrackToCustomPlaylist(pin.customId, track);
+                              } else if (pin.vkPlaylist) {
+                                void window.vkDesktop
+                                  .addToVkPlaylist(pin.vkPlaylist.playlistId, pin.vkPlaylist.ownerId, track)
+                                  .then((res) => {
+                                    if (res.ok) {
+                                      pushToast(`Добавлено в «${pin.title}»`, 'ok');
+                                      void loadPlaylists();
+                                    } else {
+                                      pushToast(res.error || 'Не удалось добавить', 'err');
+                                    }
+                                  });
+                              }
+                            }
+                          : undefined
+                      }
+                      onClick={() => {
+                        if (pin.kind === 'custom' && pin.customId) {
+                          setActivePlaylist(null);
+                          setActiveCustomPlId(pin.customId);
+                          setPage('playlists');
+                        } else if (pin.vkPlaylist) {
+                          setPlaylistReturnPage(page === 'home' ? 'home' : 'playlists');
+                          setActiveCustomPlId(null);
+                          setPage('playlists');
+                          void openPlaylist(pin.vkPlaylist, false);
+                        }
+                      }}
+                    >
+                      {pin.coverUrl ? (
+                        <img className="sb-pin-cover" src={pin.coverUrl} alt="" />
+                      ) : (
+                        <span
+                          className="sb-pin-cover fallback"
+                          style={pin.accent ? { background: pin.accent } : undefined}
+                        >
+                          <IconMusic size={12} />
+                        </span>
+                      )}
+                      {!collapsed && <span className="sb-pin-title">{pin.title}</span>}
+                      {!collapsed && isPinPlaying && (
+                        <span className="eq-bars mini" aria-hidden="true"><span /><span /><span /></span>
+                      )}
+                      {!collapsed && (
+                        <button
+                          type="button"
+                          className="sb-pin-unpin"
+                          title="Открепить"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            togglePinPlaylist(pin);
+                          }}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             {!collapsed && <div className="sb-divider-label">Система</div>}
 
@@ -1704,7 +2768,7 @@ export function App() {
                 )}
               </div>
             ) : (
-              <button className="btn btn-primary" style={{ width: '100%' }} onClick={() => setPage('my')}>
+              <button className="btn btn-primary" style={{ width: '100%' }} onClick={() => setPage('home')}>
                 {collapsed ? 'VK' : 'Войти'}
               </button>
             )}
@@ -1715,6 +2779,75 @@ export function App() {
         <main className="stage" ref={stageRef}>
           {isMusicPage && !auth.authenticated ? (
             <LoginScreen key="login" />
+          ) : page === 'home' ? (
+            <HomePage
+              cacheOwnerId={auth.user?.id ?? null}
+              mixCategories={mixCategories}
+              mixSettings={mixSettings}
+              activeMixSettings={activeMixSession?.mixId === 'common' ? (activeMixSession.settings ?? {}) : null}
+              activeSubmixKey={activeMixSession && activeMixSession.mixId !== 'common' ? `${activeMixSession.mixId}:${activeMixSession.entityId || ''}` : null}
+              activeSubmixTitle={activeMixSession?.title ?? null}
+              waveLoading={waveLoading}
+              myTracks={myTracks}
+              libraryKeys={myTrackKeys}
+              isTrackInLibrary={checkInLibrary}
+              playingPlaylistKey={playingPlaylistKey}
+              dislikedKeys={dislikedKeys}
+              downloadingKeys={downloadingKeys}
+              playlists={playlists}
+              customPlaylists={customPlaylists}
+              recoms={recoms}
+              popular={popular}
+              history={history}
+              downloads={downloads}
+              stats={stats}
+              currentTrack={engine.state.currentTrack}
+              isPlaying={engine.state.isPlaying}
+              markReplaced={markReplaced}
+              onStartMix={(nextCfg, label) => void startVkMix(nextCfg, label)}
+              onStartSubmix={(submix) => void startSubmix(submix)}
+              onStartWavePreset={(cfg, label) => void startWavePreset(cfg, label)}
+              onResetMixSettings={resetMixSettings}
+              onTogglePlayPause={engine.togglePlayPause}
+              onOpenWaveModal={() => setWaveModalOpen(true)}
+              onNavigate={(nextPage) => {
+                homeScrollTopRef.current = stageRef.current?.scrollTop ?? 0;
+                setPage(nextPage);
+                if (nextPage === 'playlists') {
+                  setActivePlaylist(null);
+                  setActiveCustomPlId(null);
+                }
+                if (nextPage === 'downloads') void loadDownloads();
+              }}
+              onOpenPlaylist={(pl) => {
+                homeScrollTopRef.current = stageRef.current?.scrollTop ?? 0;
+                setPlaylistReturnPage('home');
+                setActiveCustomPlId(null);
+                setPage('playlists');
+                void openPlaylist(pl, false);
+              }}
+              onPlayPlaylistNow={(pl) => void playPlaylistNow(pl)}
+              onOpenCustomPlaylist={(plId) => {
+                setActivePlaylist(null);
+                setActiveCustomPlId(plId);
+                setPage('playlists');
+              }}
+              onPlayList={playTracks}
+              onOpenArtist={handleArtistClick}
+              onDownload={(t) => void handleDownload(t)}
+              onDislike={handleDislikeTrack}
+              onStartRadio={(t) => void startTrackRadio(t)}
+              onToggleLibrary={(t) =>
+                void handleAddOrDelete(t, checkInLibrary(t) ? 'library' : 'external')
+              }
+              onSearchQuery={(q) => {
+                setSearchQuery(q);
+                void runSearch(q, false);
+              }}
+              onContextMenu={(t, x, y) =>
+                openContextMenu(t, x, y, checkInLibrary(t) ? 'library' : 'external')
+              }
+            />
           ) : page === 'my' ? (
             <div className="page" key="page-my">
               <div className="page-head">
@@ -1727,10 +2860,10 @@ export function App() {
                 <div className="btn-row">
                   {filteredMyTracks.length > 0 && (
                     <>
-                      <button className="btn btn-primary" onClick={() => engine.playFromList(filteredMyTracks, 0)}>
+                      <button className="btn btn-primary" onClick={() => playTracks(filteredMyTracks, 0)}>
                         <IconPlay size={14} /> Слушать всё
                       </button>
-                      <button className="btn" onClick={() => engine.playShuffled(filteredMyTracks)}>
+                      <button className="btn" onClick={() => shuffleTracks(filteredMyTracks)}>
                         <IconShuffle size={14} /> Перемешать
                       </button>
                       <button
@@ -1800,11 +2933,18 @@ export function App() {
                     markReplaced={markReplaced}
                     libraryKeys={myTrackKeys}
                     downloadingKeys={downloadingKeys}
-                    onPlay={engine.playFromList}
+                    onPlay={playTracks}
                     onOverride={setOverrideTarget}
                     onDownload={(t) => void handleDownload(t)}
                     onAddOrDelete={(t) => void handleAddOrDelete(t, 'library')}
                     onArtistClick={handleArtistClick}
+                    customPlaylists={customPlaylists}
+                    editableVkPlaylists={editableVkPlaylists}
+                    onBulkAddToQueue={handleBulkAddToQueue}
+                    onBulkDownload={(ts) => void handleBatchDownload(ts)}
+                    onBulkAddOrDelete={(ts, m) => void handleBulkAddOrDelete(ts, m)}
+                    onBulkAddToCustomPlaylist={handleBulkAddToCustomPlaylist}
+                    onBulkAddToVkPlaylist={(pl, ts) => void handleBulkAddToVkPlaylist(pl, ts)}
                     onContextMenu={(t, x, y) => openContextMenu(t, x, y, 'library')}
                     mode="library"
                   />
@@ -1820,47 +2960,208 @@ export function App() {
             <div className="page" key={`page-pl-${activePlaylist?.key || activeCustomPlId || 'root'}`}>
               {activePlaylist ? (
                 <>
-                  <div className="page-head">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-                      <button className="btn" onClick={() => setActivePlaylist(null)}>
-                        <IconChevronLeft size={15} /> Назад
-                      </button>
-                      <div>
-                        <h1>{activePlaylist.title}</h1>
-                        <p className="page-sub">
-                          {activePlaylist.authorName || `${playlistTracks.length} из ${activePlaylist.totalCount} треков`}
-                        </p>
+                  <div className="pl-hero">
+                    {(activePlaylist.coverUrl || playlistTracks[0]?.coverUrl) && (
+                      <div
+                        className="pl-hero-bg"
+                        style={{
+                          backgroundImage: `url("${activePlaylist.coverUrl || playlistTracks[0]?.coverUrl}")`,
+                        }}
+                      />
+                    )}
+                    <div className="pl-hero-scrim" />
+                    <button
+                      className="pl-hero-back"
+                      onClick={() => {
+                        setActivePlaylist(null);
+                        setPage(playlistReturnPage);
+                      }}
+                    >
+                      <IconChevronLeft size={15} /> Назад
+                    </button>
+                    <div className="pl-hero-inner">
+                      <div className="pl-hero-cover-wrap">
+                        {activePlaylist.coverUrl || playlistTracks[0]?.coverUrl ? (
+                          <img
+                            className="pl-hero-cover"
+                            src={activePlaylist.coverUrl || playlistTracks[0]?.coverUrl}
+                            alt=""
+                          />
+                        ) : (
+                          <div className="pl-hero-cover tr-cover-empty"><IconMusic size={44} /></div>
+                        )}
+                      </div>
+                      <div className="pl-hero-info">
+                        <div className="pl-hero-badges">
+                          <span className="pl-hero-badge">
+                            {activePlaylist.albumType === 'podcast'
+                              ? 'ПОДКАСТ'
+                              : activePlaylist.albumType === 'album' ||
+                                activePlaylist.albumType === 'main_only' ||
+                                activePlaylist.albumType === 'ep'
+                              ? 'АЛЬБОМ'
+                              : 'ПЛЕЙЛИСТ'}
+                          </span>
+                          {activePlaylist.year ? (
+                            <span className="pl-hero-year">{activePlaylist.year}</span>
+                          ) : null}
+                        </div>
+                        <h1 className="pl-hero-title">{activePlaylist.title}</h1>
+                        <div className="pl-hero-meta">
+                          {activePlaylist.authorName && (
+                            <button
+                              className="pl-hero-author"
+                              onClick={() => handleArtistClick(activePlaylist.authorName.split(',')[0].trim())}
+                            >
+                              {activePlaylist.authorName}
+                            </button>
+                          )}
+                          <span>
+                            {playlistTracks.length > 0
+                              ? `${playlistTracks.length}${activePlaylist.totalCount > playlistTracks.length ? ` из ${activePlaylist.totalCount}` : ''} треков`
+                              : activePlaylist.totalCount > 0
+                              ? `${activePlaylist.totalCount} треков`
+                              : playlistLoading
+                              ? 'Загрузка...'
+                              : '0 треков'}
+                          </span>
+                          {playlistTotalSec > 0 && (
+                            <span>· {formatHoursShort(playlistTotalSec)}</span>
+                          )}
+                        </div>
+                        {activePlaylist.subtitle && (
+                          <p className="pl-hero-desc">{activePlaylist.subtitle}</p>
+                        )}
+                        {playlistTracks.length > 0 && (
+                          <div className="pl-hero-actions">
+                            <button
+                              className="btn btn-primary"
+                              onClick={() => {
+                                if (playingPlaylistKey === activePlaylist.key && engine.state.queue.length > 0) {
+                                  engine.togglePlayPause();
+                                } else {
+                                  playTracks(playlistTracks, 0, activePlaylist.key);
+                                }
+                              }}
+                            >
+                              {playingPlaylistKey === activePlaylist.key && engine.state.isPlaying ? (
+                                <><IconPause size={15} /> Пауза</>
+                              ) : (
+                                <><IconPlay size={15} /> Слушать</>
+                              )}
+                            </button>
+                            <button className="btn" onClick={() => shuffleTracks(playlistTracks, activePlaylist.key)}>
+                              <IconShuffle size={15} /> Перемешать
+                            </button>
+                            {!activePlaylist.canEdit && activePlaylist.albumType !== 'audiobook' && (() => {
+                              const isFollowed = playlists.some((p) => p.key === activePlaylist.key);
+                              return (
+                                <button
+                                  className="btn"
+                                  onClick={() => {
+                                    if (isFollowed) {
+                                      void window.vkDesktop
+                                        .deletePlaylist(activePlaylist.ownerId, activePlaylist.playlistId)
+                                        .then((res) => {
+                                          if (res.ok) {
+                                            pushToast('Удалено из ваших плейлистов', 'info');
+                                            void loadPlaylists();
+                                          } else {
+                                            pushToast(res.error || 'Не удалось удалить', 'err');
+                                          }
+                                        });
+                                    } else {
+                                      void window.vkDesktop
+                                        .followPlaylist(
+                                          activePlaylist.ownerId,
+                                          activePlaylist.playlistId,
+                                          activePlaylist.accessHash
+                                        )
+                                        .then((res) => {
+                                          if (res.ok) {
+                                            pushToast('Сохранено в «Плейлисты» VK', 'ok');
+                                            void loadPlaylists();
+                                          } else {
+                                            pushToast(res.error || 'Не удалось сохранить', 'err');
+                                          }
+                                        });
+                                    }
+                                  }}
+                                >
+                                  {isFollowed ? <IconHeartFilled size={15} /> : <IconHeart size={15} />}
+                                  {isFollowed ? ' В плейлистах' : ' Сохранить'}
+                                </button>
+                              );
+                            })()}
+                            <button
+                              className="btn"
+                              title={isPlaylistPinned(activePlaylist.key) ? 'Открепить из бокового меню' : 'Закрепить в боковом меню'}
+                              onClick={() =>
+                                togglePinPlaylist({
+                                  key: activePlaylist.key,
+                                  kind: 'vk',
+                                  title: activePlaylist.title,
+                                  coverUrl: activePlaylist.coverUrl || playlistTracks[0]?.coverUrl || '',
+                                  vkPlaylist: activePlaylist,
+                                })
+                              }
+                            >
+                              {isPlaylistPinned(activePlaylist.key) ? 'Закреплён' : 'Закрепить'}
+                            </button>
+                            <button
+                              className="btn"
+                              disabled={Boolean(batchProgress)}
+                              onClick={() => void handleBatchDownload(playlistTracks)}
+                            >
+                              <IconDownload size={15} /> Скачать все
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
-                    {playlistTracks.length > 0 && (
-                      <div className="btn-row">
-                        <button className="btn btn-primary" onClick={() => engine.playFromList(playlistTracks, 0)}>
-                          <IconPlay size={14} /> Слушать
-                        </button>
-                        <button className="btn" onClick={() => engine.playShuffled(playlistTracks)}>
-                          <IconShuffle size={14} />
-                        </button>
-                        <button
-                          className="btn"
-                          disabled={Boolean(batchProgress)}
-                          onClick={() => void handleBatchDownload(playlistTracks)}
-                        >
-                          <IconDownload size={14} /> Скачать все
-                        </button>
-                      </div>
-                    )}
                   </div>
+                  {playlistTracks.length > 0 && (
+                    <div className="filter-bar">
+                      <div className="filter-input-wrap">
+                        <IconSearch size={14} />
+                        <input
+                          placeholder="Поиск внутри плейлиста..."
+                          value={playlistFilterText}
+                          onChange={(e) => setPlaylistFilterText(e.target.value)}
+                        />
+                      </div>
+                      <select
+                        className="select filter-select"
+                        value={playlistSortMode}
+                        onChange={(e) => setPlaylistSortMode(e.target.value as SortMode)}
+                      >
+                        <option value="default">По умолчанию</option>
+                        <option value="title">По названию (А–Я)</option>
+                        <option value="artist">По исполнителю (А–Я)</option>
+                        <option value="duration">По длительности</option>
+                        <option value="replaced">Только FckCensor ⇄</option>
+                      </select>
+                    </div>
+                  )}
                   <TrackList
-                    tracks={playlistTracks}
+                    tracks={filteredPlaylistTracks}
                     currentKey={engine.state.currentTrack?.key ?? null}
                     isPlaying={engine.state.isPlaying}
                     markReplaced={markReplaced}
                     libraryKeys={myTrackKeys}
+                    isTrackInLibrary={checkInLibrary}
                     downloadingKeys={downloadingKeys}
-                    onPlay={engine.playFromList}
+                    onPlay={(list, idx) => playTracks(list, idx, activePlaylist.key)}
                     onOverride={setOverrideTarget}
                     onDownload={(t) => void handleDownload(t)}
                     onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
+                    customPlaylists={customPlaylists}
+                    editableVkPlaylists={editableVkPlaylists}
+                    onBulkAddToQueue={handleBulkAddToQueue}
+                    onBulkDownload={(ts) => void handleBatchDownload(ts)}
+                    onBulkAddOrDelete={(ts, m) => void handleBulkAddOrDelete(ts, m)}
+                    onBulkAddToCustomPlaylist={handleBulkAddToCustomPlaylist}
+                    onBulkAddToVkPlaylist={(pl, ts) => void handleBulkAddToVkPlaylist(pl, ts)}
                     onArtistClick={handleArtistClick}
                     onContextMenu={(t, x, y) => openContextMenu(t, x, y, 'external')}
                     mode="external"
@@ -1959,14 +3260,48 @@ export function App() {
                         <div className="btn-row">
                           {activeCustomPlaylist.tracks.length > 0 && (
                             <>
-                              <button className="btn btn-primary" onClick={() => engine.playFromList(activeCustomPlaylist.tracks, 0)}>
-                                <IconPlay size={14} /> Слушать
+                              <button
+                                className="btn btn-primary"
+                                onClick={() => {
+                                  const cKey = `cpl:${activeCustomPlaylist.id}`;
+                                  if (playingPlaylistKey === cKey && engine.state.queue.length > 0) {
+                                    engine.togglePlayPause();
+                                  } else {
+                                    playTracks(activeCustomPlaylist.tracks, 0, cKey);
+                                  }
+                                }}
+                              >
+                                {playingPlaylistKey === `cpl:${activeCustomPlaylist.id}` && engine.state.isPlaying ? (
+                                  <><IconPause size={14} /> Пауза</>
+                                ) : (
+                                  <><IconPlay size={14} /> Слушать</>
+                                )}
                               </button>
-                              <button className="btn" onClick={() => engine.playShuffled(activeCustomPlaylist.tracks)}>
+                              <button
+                                className="btn"
+                                onClick={() =>
+                                  shuffleTracks(activeCustomPlaylist.tracks, `cpl:${activeCustomPlaylist.id}`)
+                                }
+                              >
                                 <IconShuffle size={14} />
                               </button>
                             </>
                           )}
+                          <button
+                            className="btn"
+                            onClick={() =>
+                              togglePinPlaylist({
+                                key: `cpl:${activeCustomPlaylist.id}`,
+                                kind: 'custom',
+                                title: activeCustomPlaylist.title,
+                                coverUrl: activeCustomPlaylist.tracks[0]?.coverUrl || '',
+                                accent: activeCustomPlaylist.accent,
+                                customId: activeCustomPlaylist.id,
+                              })
+                            }
+                          >
+                            {isPlaylistPinned(`cpl:${activeCustomPlaylist.id}`) ? 'Закреплён' : 'Закрепить'}
+                          </button>
                           <button className="btn btn-danger" onClick={() => deleteCustomPlaylist(activeCustomPlaylist.id)}>
                             <IconTrash size={14} /> Удалить
                           </button>
@@ -1978,7 +3313,14 @@ export function App() {
                         isPlaying={engine.state.isPlaying}
                         markReplaced={markReplaced}
                         libraryKeys={myTrackKeys}
-                        onPlay={engine.playFromList}
+                        onPlay={(list, idx) => playTracks(list, idx, `cpl:${activeCustomPlaylist.id}`)}
+                        customPlaylists={customPlaylists}
+                        editableVkPlaylists={editableVkPlaylists}
+                        onBulkAddToQueue={handleBulkAddToQueue}
+                        onBulkDownload={(ts) => void handleBatchDownload(ts)}
+                        onBulkAddOrDelete={(ts, m) => void handleBulkAddOrDelete(ts, m)}
+                        onBulkAddToCustomPlaylist={handleBulkAddToCustomPlaylist}
+                        onBulkAddToVkPlaylist={(pl, ts) => void handleBulkAddToVkPlaylist(pl, ts)}
                         onOverride={setOverrideTarget}
                         onDownload={(t) => void handleDownload(t)}
                         onAddOrDelete={(t) => removeTrackFromCustomPlaylist(activeCustomPlaylist.id, t.key)}
@@ -1993,18 +3335,69 @@ export function App() {
                         <>
                           <div className="section-label">Мои подборки</div>
                           <div className="pl-grid">
-                            {customPlaylists.map((pl) => (
-                              <button key={pl.id} className="pl-card shine-card" onClick={() => setActiveCustomPlId(pl.id)}>
-                                <div
-                                  className="pl-cover custom-pl-cover"
-                                  style={{ background: `linear-gradient(135deg, ${pl.accent}, rgba(14,14,24,0.9))` }}
-                                >
-                                  <IconMusic size={28} />
+                            {customPlaylists.map((pl) => {
+                              const cKey = `cpl:${pl.id}`;
+                              const isPlPlaying = playingPlaylistKey === cKey && engine.state.isPlaying;
+                              return (
+                              <div
+                                key={pl.id}
+                                role="button"
+                                tabIndex={0}
+                                className={`pl-card vk-pl-card shine-card ${isPlPlaying ? 'is-playing' : ''} ${dragOverTarget === cKey ? 'drop-target-over' : ''}`}
+                                onDragOver={(e) => {
+                                  if (!isTrackDrag(e)) return;
+                                  e.preventDefault();
+                                  e.dataTransfer.dropEffect = 'copy';
+                                  if (dragOverTarget !== cKey) setDragOverTarget(cKey);
+                                }}
+                                onDragLeave={() => {
+                                  if (dragOverTarget === cKey) setDragOverTarget(null);
+                                }}
+                                onDrop={(e) => {
+                                  const track = extractDraggedTrack(e);
+                                  setDragOverTarget(null);
+                                  if (!track) return;
+                                  e.preventDefault();
+                                  addTrackToCustomPlaylist(pl.id, track);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setActiveCustomPlId(pl.id);
+                                  }
+                                }}
+                                onClick={() => setActiveCustomPlId(pl.id)}
+                              >
+                                <div className="vk-pl-cover-wrap">
+                                  <div
+                                    className="pl-cover custom-pl-cover"
+                                    style={{ background: `linear-gradient(135deg, ${pl.accent}, rgba(14,14,24,0.9))` }}
+                                  >
+                                    <IconMusic size={28} />
+                                  </div>
+                                  {pl.tracks.length > 0 && (
+                                    <button
+                                      type="button"
+                                      className={`quick-play-fab ${isPlPlaying ? 'playing' : ''}`}
+                                      title={isPlPlaying ? `Пауза «${pl.title}»` : `Слушать «${pl.title}»`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (playingPlaylistKey === cKey && engine.state.queue.length > 0) {
+                                          engine.togglePlayPause();
+                                        } else {
+                                          playTracks(pl.tracks, 0, cKey);
+                                        }
+                                      }}
+                                    >
+                                      {isPlPlaying ? <IconPause size={18} /> : <IconPlay size={18} />}
+                                    </button>
+                                  )}
                                 </div>
                                 <div className="pl-title">{pl.title}</div>
                                 <div className="pl-sub">{pl.tracks.length} треков · Локальная</div>
-                              </button>
-                            ))}
+                              </div>
+                              );
+                            })}
                           </div>
                         </>
                       )}
@@ -2014,17 +3407,86 @@ export function App() {
                         <div className="empty-state">Плейлисты не найдены</div>
                       ) : (
                         <div className="pl-grid">
-                          {playlists.map((pl) => (
-                            <button key={pl.key} className="pl-card shine-card" onClick={() => void openPlaylist(pl, false)}>
-                              {pl.coverUrl ? (
-                                <img className="pl-cover" src={pl.coverUrl} alt="" loading="lazy" />
-                              ) : (
-                                <div className="pl-cover tr-cover-empty"><IconPlaylists size={28} /></div>
-                              )}
+                          {playlists.map((pl) => {
+                            const isPlPlaying = playingPlaylistKey === pl.key && engine.state.isPlaying;
+                            return (
+                            <div
+                              key={pl.key}
+                              role="button"
+                              tabIndex={0}
+                              className={`pl-card vk-pl-card shine-card ${isPlPlaying ? 'is-playing' : ''} ${pl.canEdit && dragOverTarget === `vkpl:${pl.key}` ? 'drop-target-over' : ''}`}
+                              onDragOver={
+                                pl.canEdit
+                                  ? (e) => {
+                                      if (!isTrackDrag(e)) return;
+                                      e.preventDefault();
+                                      e.dataTransfer.dropEffect = 'copy';
+                                      if (dragOverTarget !== `vkpl:${pl.key}`) setDragOverTarget(`vkpl:${pl.key}`);
+                                    }
+                                  : undefined
+                              }
+                              onDragLeave={
+                                pl.canEdit
+                                  ? () => {
+                                      if (dragOverTarget === `vkpl:${pl.key}`) setDragOverTarget(null);
+                                    }
+                                  : undefined
+                              }
+                              onDrop={
+                                pl.canEdit
+                                  ? (e) => {
+                                      const track = extractDraggedTrack(e);
+                                      setDragOverTarget(null);
+                                      if (!track) return;
+                                      e.preventDefault();
+                                      void window.vkDesktop
+                                        .addToVkPlaylist(pl.playlistId, pl.ownerId, track)
+                                        .then((res) => {
+                                          if (res.ok) {
+                                            pushToast(`Добавлено в VK плейлист «${pl.title}»`, 'ok');
+                                            void loadPlaylists();
+                                          } else {
+                                            pushToast(res.error || 'Не удалось добавить', 'err');
+                                          }
+                                        });
+                                    }
+                                  : undefined
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setPlaylistReturnPage('playlists');
+                                  void openPlaylist(pl, false);
+                                }
+                              }}
+                              onClick={() => {
+                                setPlaylistReturnPage('playlists');
+                                void openPlaylist(pl, false);
+                              }}
+                            >
+                              <div className="vk-pl-cover-wrap">
+                                {pl.coverUrl ? (
+                                  <img className="pl-cover" src={pl.coverUrl} alt="" loading="lazy" />
+                                ) : (
+                                  <div className="pl-cover tr-cover-empty"><IconPlaylists size={28} /></div>
+                                )}
+                                <button
+                                  type="button"
+                                  className={`quick-play-fab ${isPlPlaying ? 'playing' : ''}`}
+                                  title={isPlPlaying ? `Пауза «${pl.title}»` : `Слушать «${pl.title}»`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void playPlaylistNow(pl);
+                                  }}
+                                >
+                                  {isPlPlaying ? <IconPause size={18} /> : <IconPlay size={18} />}
+                                </button>
+                              </div>
                               <div className="pl-title">{pl.title}</div>
                               <div className="pl-sub">{pl.authorName || `${pl.totalCount} треков`}</div>
-                            </button>
-                          ))}
+                            </div>
+                            );
+                          })}
                         </div>
                       )}
                     </>
@@ -2075,17 +3537,46 @@ export function App() {
                 <div className="empty-state">Поиск...</div>
               ) : (
                 <>
+                  {searchArtists.length > 0 && (
+                    <section className="search-artists-section">
+                      <div className="section-label" style={{ marginTop: 0 }}>Исполнители</div>
+                      <div className="search-artists-row">
+                        {searchArtists.map((a) => (
+                          <button
+                            key={a.id || a.name}
+                            className="search-artist-card"
+                            onClick={() => handleArtistClick(a.name, a.id)}
+                          >
+                            {a.photoUrl ? (
+                              <img className="search-artist-avatar" src={a.photoUrl} alt="" />
+                            ) : (
+                              <span className="search-artist-avatar fallback">{a.name.slice(0, 1)}</span>
+                            )}
+                            <span className="search-artist-name">{a.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
                   <TrackList
                     tracks={searchResults}
                     currentKey={engine.state.currentTrack?.key ?? null}
                     isPlaying={engine.state.isPlaying}
                     markReplaced={markReplaced}
                     libraryKeys={myTrackKeys}
+                    isTrackInLibrary={checkInLibrary}
                     downloadingKeys={downloadingKeys}
-                    onPlay={engine.playFromList}
+                    onPlay={playTracks}
                     onOverride={setOverrideTarget}
                     onDownload={(t) => void handleDownload(t)}
                     onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
+                    customPlaylists={customPlaylists}
+                    editableVkPlaylists={editableVkPlaylists}
+                    onBulkAddToQueue={handleBulkAddToQueue}
+                    onBulkDownload={(ts) => void handleBatchDownload(ts)}
+                    onBulkAddOrDelete={(ts, m) => void handleBulkAddOrDelete(ts, m)}
+                    onBulkAddToCustomPlaylist={handleBulkAddToCustomPlaylist}
+                    onBulkAddToVkPlaylist={(pl, ts) => void handleBulkAddToVkPlaylist(pl, ts)}
                     onArtistClick={handleArtistClick}
                     onContextMenu={(t, x, y) => openContextMenu(t, x, y, 'external')}
                     mode="external"
@@ -2119,8 +3610,9 @@ export function App() {
                     isPlaying={engine.state.isPlaying}
                     markReplaced={markReplaced}
                     libraryKeys={myTrackKeys}
+                    isTrackInLibrary={checkInLibrary}
                     downloadingKeys={downloadingKeys}
-                    onPlay={engine.playFromList}
+                    onPlay={playTracks}
                     onOverride={setOverrideTarget}
                     onDownload={(t) => void handleDownload(t)}
                     onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
@@ -2157,8 +3649,9 @@ export function App() {
                     isPlaying={engine.state.isPlaying}
                     markReplaced={markReplaced}
                     libraryKeys={myTrackKeys}
+                    isTrackInLibrary={checkInLibrary}
                     downloadingKeys={downloadingKeys}
-                    onPlay={engine.playFromList}
+                    onPlay={playTracks}
                     onOverride={setOverrideTarget}
                     onDownload={(t) => void handleDownload(t)}
                     onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
@@ -2186,14 +3679,14 @@ export function App() {
                     <button
                       className="btn btn-primary"
                       disabled={filteredHistory.length === 0}
-                      onClick={() => engine.playFromList(filteredHistory, 0)}
+                      onClick={() => playTracks(filteredHistory, 0)}
                     >
                       <IconPlay size={14} /> Слушать
                     </button>
                     <button
                       className="btn"
                       disabled={filteredHistory.length === 0}
-                      onClick={() => engine.playShuffled(filteredHistory)}
+                      onClick={() => shuffleTracks(filteredHistory)}
                     >
                       <IconShuffle size={14} /> Перемешать
                     </button>
@@ -2231,7 +3724,8 @@ export function App() {
                   isPlaying={engine.state.isPlaying}
                   markReplaced={markReplaced}
                   libraryKeys={myTrackKeys}
-                  onPlay={engine.playFromList}
+                  isTrackInLibrary={checkInLibrary}
+                  onPlay={playTracks}
                   onOverride={setOverrideTarget}
                   onDownload={(t) => void handleDownload(t)}
                   onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
@@ -2250,12 +3744,13 @@ export function App() {
               canGoBack={artistStack.length > 0}
               libraryTracks={myTracks}
               libraryKeys={myTrackKeys}
+              isTrackInLibrary={checkInLibrary}
               currentKey={engine.state.currentTrack?.key ?? null}
               isPlaying={engine.state.isPlaying}
               markReplaced={markReplaced}
               onBack={handleArtistBack}
-              onPlay={engine.playFromList}
-              onShuffle={engine.playShuffled}
+              onPlay={playTracks}
+              onShuffle={shuffleTracks}
               onStartRadio={(t) => void startTrackRadio(t)}
               onDownloadTop={(tracks) => void handleBatchDownload(tracks)}
               onOpenAlbum={(album) => {
@@ -2266,18 +3761,22 @@ export function App() {
               onOpenArtist={handleArtistClick}
               onOverride={setOverrideTarget}
               onDownload={(t) => void handleDownload(t)}
-              onAddOrDelete={(t) => void handleAddOrDelete(t, myTrackKeys.has(t.key) ? 'library' : 'external')}
-              onContextMenu={(t, x, y) => openContextMenu(t, x, y, myTrackKeys.has(t.key) ? 'library' : 'external')}
+              onAddOrDelete={(t) => void handleAddOrDelete(t, checkInLibrary(t) ? 'library' : 'external')}
+              onContextMenu={(t, x, y) => openContextMenu(t, x, y, checkInLibrary(t) ? 'library' : 'external')}
             />
           ) : page === 'stats' ? (
             <StatsPage
               key="page-stats"
               stats={stats}
-              onPlayTrack={(track) => engine.playFromList([track], 0)}
+              playLog={playLog}
+              onPlayTrack={(track) => playTracks([track], 0)}
               onSearchArtist={handleArtistClick}
+              onNotify={pushToast}
               onReset={() => {
                 setStats(EMPTY_STATS);
+                setPlayLog([]);
                 localStorage.removeItem(STATS_KEY);
+                localStorage.removeItem(PLAY_LOG_KEY);
                 pushToast('Статистика сброшена', 'info');
               }}
             />
@@ -2325,7 +3824,7 @@ export function App() {
                   currentKey={engine.state.currentTrack?.key ?? null}
                   isPlaying={engine.state.isPlaying}
                   markReplaced={markReplaced}
-                  onPlay={engine.playFromList}
+                  onPlay={playTracks}
                   onOverride={setOverrideTarget}
                   onAddOrDelete={(t) => void handleAddOrDelete(t, 'offline')}
                   onArtistClick={handleArtistClick}
@@ -2335,377 +3834,431 @@ export function App() {
               )}
             </div>
           ) : page === 'fckcensor' ? (
-            <div className="page" key="page-fck">
-              <div className="page-head">
+            <div className="page m3-page" key="page-fck">
+              <div className="m3-page-head">
                 <div>
                   <h1>FckCensor VK v{fck?.version ?? '0.5.6'}</h1>
-                  <p className="page-sub">Автоматическая и ручная подмена цензурных и удалённых треков</p>
+                  <p className="m3-page-sub">Автоматическая и ручная подмена цензурных и удалённых треков</p>
                 </div>
-                <span className={`badge ${fckOn ? 'badge-ok' : 'badge-off'}`}>
+                <span className={`m3-status-pill ${fckOn ? 'state-up-to-date' : 'state-idle'}`}>
                   {fckOn ? 'Активен' : 'Выключен'}
                 </span>
               </div>
-              <div className="settings-grid">
-                <div className="card">
-                  <div className="card-title">База автозамен</div>
-                  <div className="row-sub">
-                    {remoteCount > 0
-                      ? `Записей в списке: ${remoteCount} · с названиями: ${yMatchable}${yTotal ? ` из ${yTotal}` : ''}`
-                      : 'База ещё не загружена — нажмите кнопку ниже'}
-                  </div>
-                  {yError && <div className="alert-err">{yError}</div>}
-                  <div className="btn-row">
-                    <button className="btn btn-primary" disabled={fckUpdating} onClick={() => void handleFckRefresh()}>
-                      <IconRefresh size={14} /> {fckUpdating ? 'Обновление...' : 'Обновить базу'}
-                    </button>
-                    <button
-                      className="btn"
-                      onClick={() => void window.vkDesktop.fckBuildReport().then((r) => {
-                        if (r.filePath) pushToast('Отчёт сохранён', 'ok');
-                      })}
-                    >
-                      Отчёт (.txt)
-                    </button>
-                  </div>
-                  <div className="field" style={{ marginTop: 6 }}>
-                    <label>OAuth-токен Яндекс Музыки (опционально)</label>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <input className="input" type="password" value={tokenDraft} onChange={(e) => setTokenDraft(e.target.value)} />
-                      <button className="btn" onClick={() => void handleFckToggle({ yandexToken: tokenDraft.trim() })}>Сохранить</button>
-                    </div>
-                  </div>
+
+              {fck && (
+                <M3SwitchBanner
+                  label={fck.settings.enabled ? 'FckCensor включён' : 'FckCensor выключен'}
+                  checked={fck.settings.enabled}
+                  onToggle={() => void handleFckToggle({ enabled: !fck.settings.enabled })}
+                />
+              )}
+
+              <div className="m3-settings-columns">
+                <div className="m3-col">
+                  <section className="m3-section">
+                    <M3SectionHeader>База автозамен</M3SectionHeader>
+                    <M3ListGroup>
+                      <div className="m3-item m3-stack-row">
+                        <div className="m3-row-text">
+                          <span className="m3-row-title">Состояние базы</span>
+                          <span className="m3-row-sub">
+                            {remoteCount > 0
+                              ? `Записей в списке: ${remoteCount} · с названиями: ${yMatchable}${yTotal ? ` из ${yTotal}` : ''}`
+                              : 'База ещё не загружена — нажмите кнопку ниже'}
+                          </span>
+                        </div>
+                        {yError && <div className="alert-err">{yError}</div>}
+                        <div className="m3-btn-group">
+                          <M3Button variant="filled" disabled={fckUpdating} onClick={() => void handleFckRefresh()}>
+                            <IconRefresh size={15} /> {fckUpdating ? 'Обновление...' : 'Обновить базу'}
+                          </M3Button>
+                          <M3Button
+                            variant="tonal"
+                            onClick={() => void window.vkDesktop.fckBuildReport().then((r) => {
+                              if (r.filePath) pushToast('Отчёт сохранён', 'ok');
+                            })}
+                          >
+                            Отчёт (.txt)
+                          </M3Button>
+                        </div>
+                      </div>
+
+                      <div className="m3-item m3-stack-row">
+                        <div className="m3-row-text">
+                          <span className="m3-row-title">OAuth-токен Яндекс Музыки</span>
+                          <span className="m3-row-sub">Опционально для расширенного поиска совпадений</span>
+                        </div>
+                        <div className="m3-inline-input">
+                          <input
+                            className="m3-input"
+                            type="password"
+                            placeholder="Вставьте токен..."
+                            value={tokenDraft}
+                            onChange={(e) => setTokenDraft(e.target.value)}
+                          />
+                          <M3Button variant="tonal" onClick={() => void handleFckToggle({ yandexToken: tokenDraft.trim() })}>
+                            Сохранить
+                          </M3Button>
+                        </div>
+                      </div>
+                    </M3ListGroup>
+                  </section>
                 </div>
 
                 {fck && (
-                  <div className="card">
-                    <div className="card-title">Параметры подмены</div>
-                    {[
-                      { key: 'enabled' as const, label: 'FckCensor включён' },
-                      { key: 'markReplaced' as const, label: 'Метка ⇄ у подменённых треков' },
-                      { key: 'nameMatch' as const, label: 'Подмена по артисту и названию' },
-                      { key: 'insertTracks' as const, label: 'Вставлять скрытые треки' },
-                      { key: 'lite' as const, label: 'Упрощённый режим (только аудио)' },
-                    ].map((opt) => (
-                      <div className="toggle-row" key={opt.key}>
-                        <span>{opt.label}</span>
-                        <button
-                          className={`toggle ${fck.settings[opt.key] ? 'on' : ''}`}
-                          onClick={() => void handleFckToggle({ [opt.key]: !fck.settings[opt.key] })}
-                        />
-                      </div>
-                    ))}
+                  <div className="m3-col">
+                    <section className="m3-section">
+                      <M3SectionHeader>Параметры подмены</M3SectionHeader>
+                      <M3ListGroup>
+                        {[
+                          {
+                            key: 'markReplaced' as const,
+                            title: 'Метка ⇄ у подменённых треков',
+                            sub: 'Показывать индикатор замены в списках и плеере',
+                          },
+                          {
+                            key: 'nameMatch' as const,
+                            title: 'Подмена по артисту и названию',
+                            sub: 'Находить оригиналы даже при другом ID аудиозаписи',
+                          },
+                          {
+                            key: 'insertTracks' as const,
+                            title: 'Вставлять скрытые треки',
+                            sub: 'Отображать недоступные в VK релизы из базы',
+                          },
+                          {
+                            key: 'lite' as const,
+                            title: 'Упрощённый режим (только аудио)',
+                            sub: 'Заменять только звуковой поток без метаданных',
+                          },
+                        ].map((opt) => (
+                          <M3SwitchRow
+                            key={opt.key}
+                            title={opt.title}
+                            subtitle={opt.sub}
+                            checked={fck.settings[opt.key]}
+                            onToggle={() => void handleFckToggle({ [opt.key]: !fck.settings[opt.key] })}
+                          />
+                        ))}
+                      </M3ListGroup>
+                    </section>
                   </div>
                 )}
-
-                <div className="card" style={{ gridColumn: '1 / -1' }}>
-                  <div className="card-title">Ручные подмены ({overrides.length})</div>
-                  {overrides.length === 0 ? (
-                    <div className="row-sub">Нажмите ⇄ на любом треке, чтобы вручную заменить звук, название или обложку.</div>
-                  ) : (
-                    <div className="overrides-list">
-                      {overrides.map((ov) => (
-                        <div className="override-item" key={ov.key}>
-                          <div>
-                            <b>{ov.title || ov.key}</b>
-                            <div className="row-sub">{ov.artist || ''} {ov.audioUrl ? `• ${ov.audioUrl}` : ''}</div>
-                          </div>
-                          <button
-                            className="btn btn-danger"
-                            onClick={async () => {
-                              setOverrides(await window.vkDesktop.fckDeleteOverride(ov.key));
-                              setFck(await window.vkDesktop.fckGetState());
-                              pushToast('Подмена удалена', 'info');
-                              refreshVisibleTracks();
-                            }}
-                          >
-                            Удалить
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
               </div>
+
+              <section className="m3-section">
+                <M3SectionHeader>Ручные подмены ({overrides.length})</M3SectionHeader>
+                <M3ListGroup>
+                  {overrides.length === 0 ? (
+                    <div className="m3-item m3-empty-row">
+                      Нажмите ⇄ на любом треке, чтобы вручную заменить звук, название или обложку.
+                    </div>
+                  ) : (
+                    overrides.map((ov) => (
+                      <div className="m3-item m3-override-row" key={ov.key}>
+                        <div className="m3-row-text">
+                          <span className="m3-row-title">{ov.title || ov.key}</span>
+                          <span className="m3-row-sub m3-ellipsis">
+                            {ov.artist || ''} {ov.audioUrl ? `• ${ov.audioUrl}` : ''}
+                          </span>
+                        </div>
+                        <M3Button
+                          variant="danger"
+                          onClick={async () => {
+                            setOverrides(await window.vkDesktop.fckDeleteOverride(ov.key));
+                            setFck(await window.vkDesktop.fckGetState());
+                            pushToast('Подмена удалена', 'info');
+                            refreshVisibleTracks();
+                          }}
+                        >
+                          Удалить
+                        </M3Button>
+                      </div>
+                    ))
+                  )}
+                </M3ListGroup>
+              </section>
             </div>
           ) : page === 'themes' && settings ? (
-            <div className="page" key="page-themes">
-              <div className="page-head">
+            <div className="page m3-page" key="page-themes">
+              <div className="m3-page-head">
                 <div>
                   <h1>Дизайн Vexa</h1>
-                  <p className="page-sub">Темы, акцентный цвет и свой CSS</p>
+                  <p className="m3-page-sub">Темы Material You, акцентный цвет и свой CSS</p>
                 </div>
-                <button className="btn" onClick={() => void window.vkDesktop.openThemesFolder()}>
-                  <IconFolder size={14} /> themes/
-                </button>
+                <M3Button variant="tonal" onClick={() => void window.vkDesktop.openThemesFolder()}>
+                  <IconFolder size={15} /> themes/
+                </M3Button>
               </div>
-              <div className="settings-grid">
-                <div className="card">
-                  <div className="card-title">Темы оформления</div>
-                  <div className="theme-list">
-                    {themes.map((t) => (
-                      <button
-                        key={t.id}
-                        className={`theme-item ${settings.activeTheme === t.id ? 'active' : ''}`}
-                        onClick={() => void updateSettings({ activeTheme: t.id })}
-                      >
-                        <div>
-                          <div className="row-label">{t.name}</div>
-                          <div className="row-sub">{t.description}</div>
-                        </div>
-                        <div className="swatches">
-                          {t.previewColors.map((c, i) => (
-                            <span key={i} className="swatch" style={{ background: c }} />
-                          ))}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="card">
-                  <div className="card-title">Акцентный цвет</div>
-                  <div className="toggle-row">
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                      <IconWand size={14} /> Адаптивный цвет под обложку
-                    </span>
-                    <button
-                      className={`toggle ${settings.dynamicAccent !== false ? 'on' : ''}`}
-                      onClick={() => void updateSettings({ dynamicAccent: settings.dynamicAccent === false })}
-                    />
-                  </div>
-                  <div className="toggle-row">
-                    <span>Компактный список треков</span>
-                    <button
-                      className={`toggle ${settings.compactMode ? 'on' : ''}`}
-                      onClick={() => void updateSettings({ compactMode: !settings.compactMode })}
-                    />
-                  </div>
-                  <div className="toggle-row">
-                    <span>Режим производительности (без blur)</span>
-                    <button
-                      className={`toggle ${settings.reducedEffects ? 'on' : ''}`}
-                      onClick={() => void updateSettings({ reducedEffects: !settings.reducedEffects })}
-                    />
-                  </div>
-                  <div className="color-presets">
-                    {ACCENT_PRESETS.map((c) => (
-                      <button
-                        key={c}
-                        className={`color-dot ${settings.accentColor.toLowerCase() === c ? 'active' : ''}`}
-                        style={{ background: c }}
-                        onClick={() => void updateSettings({ accentColor: c })}
+
+              <div className="m3-settings-columns">
+                <div className="m3-col">
+                  <section className="m3-section">
+                    <M3SectionHeader>Темы оформления</M3SectionHeader>
+                    <M3ListGroup>
+                      {themes.map((t) => {
+                        const active = settings.activeTheme === t.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            className={`m3-item m3-theme-row ${active ? 'active' : ''}`}
+                            onClick={() => void updateSettings({ activeTheme: t.id })}
+                          >
+                            <span className={`m3-radio-dot ${active ? 'active' : ''}`} aria-hidden="true" />
+                            <div className="m3-row-text">
+                              <span className="m3-row-title">{t.name}</span>
+                              <span className="m3-row-sub">{t.description}</span>
+                            </div>
+                            <div className="m3-theme-swatches">
+                              {t.previewColors.map((c, i) => (
+                                <span key={i} className="m3-theme-swatch" style={{ background: c }} />
+                              ))}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </M3ListGroup>
+                  </section>
+
+                  <section className="m3-section">
+                    <M3SectionHeader>Интерфейс</M3SectionHeader>
+                    <M3ListGroup>
+                      <M3SwitchRow
+                        icon={<IconWand size={17} />}
+                        title="Адаптивный цвет под обложку"
+                        subtitle="Автоматически подстраивает акцент под текущий трек"
+                        checked={settings.dynamicAccent !== false}
+                        onToggle={() => void updateSettings({ dynamicAccent: settings.dynamicAccent === false })}
                       />
-                    ))}
-                    <input type="color" value={settings.accentColor} onChange={(e) => void updateSettings({ accentColor: e.target.value })} />
-                  </div>
-                  <div className="card-title" style={{ marginTop: 10 }}>Свой CSS</div>
-                  <textarea className="textarea" value={cssDraft} onChange={(e) => setCssDraft(e.target.value)} placeholder="/* Любые стили поверх Vexa */" />
-                  <div className="btn-row">
-                    <button className="btn btn-primary" onClick={() => { void updateSettings({ customCss: cssDraft }); pushToast('CSS применён', 'ok'); }}>
-                      Применить CSS
-                    </button>
-                    <button className="btn" onClick={() => { setCssDraft(''); void updateSettings({ customCss: '' }); }}>Сбросить</button>
-                  </div>
+                      <M3SwitchRow
+                        title="Компактный список треков"
+                        subtitle="Уменьшает высоту строк для больших библиотек"
+                        checked={settings.compactMode}
+                        onToggle={() => void updateSettings({ compactMode: !settings.compactMode })}
+                      />
+                      <M3SwitchRow
+                        title="Режим производительности (без blur)"
+                        subtitle="Отключает размытие и анимации смены обложек"
+                        checked={settings.reducedEffects}
+                        onToggle={() => void updateSettings({ reducedEffects: !settings.reducedEffects })}
+                      />
+                    </M3ListGroup>
+                  </section>
+                </div>
+
+                <div className="m3-col">
+                  <section className="m3-section">
+                    <M3SectionHeader>Акцентный цвет Material You</M3SectionHeader>
+                    <M3ListGroup>
+                      <div className="m3-item m3-stack-row">
+                        <div className="m3-row-text">
+                          <span className="m3-row-title">Палитра акцента</span>
+                          <span className="m3-row-sub">Используется в кнопках, переключателях и активных элементах</span>
+                        </div>
+                        <div className="m3-color-grid">
+                          {ACCENT_PRESETS.map((c) => {
+                            const active = settings.accentColor.toLowerCase() === c;
+                            return (
+                              <button
+                                key={c}
+                                type="button"
+                                aria-label={`Акцент ${c}`}
+                                className={`m3-color-dot ${active ? 'active' : ''}`}
+                                style={{ background: c }}
+                                onClick={() => void updateSettings({ accentColor: c })}
+                              />
+                            );
+                          })}
+                          <label className="m3-color-picker-pill" title="Свой цвет">
+                            <span>Свой</span>
+                            <input
+                              type="color"
+                              value={settings.accentColor}
+                              onChange={(e) => void updateSettings({ accentColor: e.target.value })}
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    </M3ListGroup>
+                  </section>
+
+                  <section className="m3-section">
+                    <M3SectionHeader>Для продвинутых</M3SectionHeader>
+                    <M3ListGroup>
+                      <div className="m3-item m3-action-row">
+                        <div className="m3-row-text">
+                          <span className="m3-row-title">Свой CSS</span>
+                          <span className="m3-row-sub">Пользовательские стили поверх выбранной темы Vexa</span>
+                        </div>
+                        <M3Button variant="tonal" onClick={() => setShowCustomCss((v) => !v)}>
+                          {showCustomCss ? 'Скрыть' : 'Показать'}
+                        </M3Button>
+                      </div>
+                      {showCustomCss && (
+                        <div className="m3-item m3-stack-row">
+                          <textarea
+                            className="m3-textarea"
+                            value={cssDraft}
+                            onChange={(e) => setCssDraft(e.target.value)}
+                            placeholder="/* Любые стили поверх Vexa */"
+                          />
+                          <div className="m3-btn-group">
+                            <M3Button
+                              variant="filled"
+                              onClick={() => {
+                                void updateSettings({ customCss: cssDraft });
+                                pushToast('CSS применён', 'ok');
+                              }}
+                            >
+                              Применить CSS
+                            </M3Button>
+                            <M3Button
+                              variant="tonal"
+                              onClick={() => {
+                                setCssDraft('');
+                                void updateSettings({ customCss: '' });
+                              }}
+                            >
+                              Сбросить
+                            </M3Button>
+                          </div>
+                        </div>
+                      )}
+                    </M3ListGroup>
+                  </section>
                 </div>
               </div>
             </div>
           ) : page === 'discord' && settings ? (
-            <div className="page" key="page-discord">
-              <div className="page-head">
+            <div className="page m3-page" key="page-discord">
+              <div className="m3-page-head">
                 <div>
                   <h1>Discord Rich Presence</h1>
-                  <p className="page-sub">Показывайте текущий трек в профиле Discord</p>
+                  <p className="m3-page-sub">Показывайте текущий трек в профиле Discord</p>
                 </div>
-                <span className={`badge ${discord.state === 'connected' ? 'badge-ok' : discord.state === 'error' ? 'badge-err' : 'badge-off'}`}>
-                  {discord.state === 'connected' ? `Подключено: ${discord.username}` : discord.state === 'error' ? discord.error : 'Выключено'}
+                <span
+                  className={`m3-status-pill ${
+                    discord.state === 'connected'
+                      ? 'state-up-to-date'
+                      : discord.state === 'error'
+                      ? 'state-error'
+                      : 'state-idle'
+                  }`}
+                >
+                  {discord.state === 'connected'
+                    ? `Подключено: ${discord.username}`
+                    : discord.state === 'error'
+                    ? discord.error
+                    : 'Выключено'}
                 </span>
               </div>
-              <div className="settings-grid">
-                <div className="card">
-                  <div className="toggle-row">
-                    <span>Включить Discord RPC</span>
-                    <button
-                      className={`toggle ${settings.discordRpc.enabled ? 'on' : ''}`}
-                      onClick={() => void updateSettings({ discordRpc: { enabled: !settings.discordRpc.enabled } })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label>Application Client ID</label>
-                    <input className="input" placeholder="1234567890123456789" value={clientIdDraft} onChange={(e) => setClientIdDraft(e.target.value)} />
-                  </div>
-                  <button
-                    className="btn btn-primary"
-                    onClick={async () => {
-                      await updateSettings({ discordRpc: { clientId: clientIdDraft.trim() } });
-                      setDiscord(await window.vkDesktop.reconnectDiscord());
-                    }}
-                  >
-                    Сохранить и подключить
-                  </button>
+
+              <M3SwitchBanner
+                label={settings.discordRpc.enabled ? 'Discord RPC включён' : 'Discord RPC выключен'}
+                checked={settings.discordRpc.enabled}
+                onToggle={() =>
+                  void updateSettings({ discordRpc: { enabled: !settings.discordRpc.enabled } })
+                }
+              />
+
+              <div className="m3-settings-columns">
+                <div className="m3-col">
+                  <section className="m3-section">
+                    <M3SectionHeader>Подключение</M3SectionHeader>
+                    <M3ListGroup>
+                      <div className="m3-item m3-stack-row">
+                        <div className="m3-row-text">
+                          <span className="m3-row-title">Application Client ID</span>
+                          <span className="m3-row-sub">ID приложения из Discord Developer Portal</span>
+                        </div>
+                        <input
+                          className="m3-input"
+                          placeholder="1234567890123456789"
+                          value={clientIdDraft}
+                          onChange={(e) => setClientIdDraft(e.target.value)}
+                        />
+                        <div className="m3-btn-group">
+                          <M3Button
+                            variant="filled"
+                            onClick={async () => {
+                              await updateSettings({ discordRpc: { clientId: clientIdDraft.trim() } });
+                              setDiscord(await window.vkDesktop.reconnectDiscord());
+                            }}
+                          >
+                            Сохранить и подключить
+                          </M3Button>
+                        </div>
+                      </div>
+                    </M3ListGroup>
+                  </section>
                 </div>
-                <div className="card">
-                  <div className="card-title">Отображение</div>
-                  <div className="toggle-row">
-                    <span>Показывать таймер</span>
-                    <button className={`toggle ${settings.discordRpc.showTimestamps ? 'on' : ''}`} onClick={() => void updateSettings({ discordRpc: { showTimestamps: !settings.discordRpc.showTimestamps } })} />
-                  </div>
-                  <div className="toggle-row">
-                    <span>Показывать обложку</span>
-                    <button className={`toggle ${settings.discordRpc.showCoverArt ? 'on' : ''}`} onClick={() => void updateSettings({ discordRpc: { showCoverArt: !settings.discordRpc.showCoverArt } })} />
-                  </div>
-                  <div className="toggle-row">
-                    <span>Показывать на паузе</span>
-                    <button className={`toggle ${settings.discordRpc.showWhenPaused ? 'on' : ''}`} onClick={() => void updateSettings({ discordRpc: { showWhenPaused: !settings.discordRpc.showWhenPaused } })} />
-                  </div>
+
+                <div className="m3-col">
+                  <section className="m3-section">
+                    <M3SectionHeader>Отображение в профиле</M3SectionHeader>
+                    <M3ListGroup>
+                      <M3SwitchRow
+                        title="Показывать таймер"
+                        subtitle="Отображать прогресс текущего трека"
+                        checked={settings.discordRpc.showTimestamps}
+                        onToggle={() =>
+                          void updateSettings({
+                            discordRpc: { showTimestamps: !settings.discordRpc.showTimestamps },
+                          })
+                        }
+                      />
+                      <M3SwitchRow
+                        title="Показывать обложку"
+                        subtitle="Передавать изображение альбома в статус"
+                        checked={settings.discordRpc.showCoverArt}
+                        onToggle={() =>
+                          void updateSettings({
+                            discordRpc: { showCoverArt: !settings.discordRpc.showCoverArt },
+                          })
+                        }
+                      />
+                      <M3SwitchRow
+                        title="Показывать на паузе"
+                        subtitle="Не скрывать статус, когда трек приостановлен"
+                        checked={settings.discordRpc.showWhenPaused}
+                        onToggle={() =>
+                          void updateSettings({
+                            discordRpc: { showWhenPaused: !settings.discordRpc.showWhenPaused },
+                          })
+                        }
+                      />
+                    </M3ListGroup>
+                  </section>
                 </div>
               </div>
             </div>
           ) : page === 'settings' && settings ? (
-            <div className="page" key="page-settings">
-              <div className="page-head"><h1>Настройки</h1></div>
-              <div className="settings-grid">
-                <div className="card">
-                  <div className="card-title">Основные</div>
-                  <div className="field">
-                    <label>Домен VK API</label>
-                    <select className="select" value={settings.apiDomain} onChange={(e) => void updateSettings({ apiDomain: e.target.value as VkApiDomain })}>
-                      <option value="api.vk.com">api.vk.com</option>
-                      <option value="api.vk.ru">api.vk.ru</option>
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>Папка для скачанных треков</label>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <input
-                        className="input"
-                        readOnly
-                        value={settings.downloadsDir || 'По умолчанию (Музыка/Vexa)'}
-                      />
-                      <button className="btn" onClick={() => void handlePickDownloadsDir()}>Выбрать</button>
-                    </div>
-                  </div>
-                  <div className="field">
-                    <label>Кроссфейд (плавный переход между треками)</label>
-                    <select
-                      className="select"
-                      value={settings.crossfadeSec ?? 0}
-                      onChange={(e) => void updateSettings({ crossfadeSec: Number(e.target.value) })}
-                    >
-                      <option value={0}>Выключен</option>
-                      <option value={2}>2 секунды</option>
-                      <option value={4}>4 секунды</option>
-                      <option value={6}>6 секунд</option>
-                    </select>
-                  </div>
-                  <div className="toggle-row">
-                    <span>Адаптивный цвет под обложку</span>
-                    <button className={`toggle ${settings.dynamicAccent !== false ? 'on' : ''}`} onClick={() => void updateSettings({ dynamicAccent: settings.dynamicAccent === false })} />
-                  </div>
-                  <div className="toggle-row">
-                    <span>Автоволна (бесконечная очередь)</span>
-                    <button className={`toggle ${settings.autoWave !== false ? 'on' : ''}`} onClick={() => void updateSettings({ autoWave: settings.autoWave === false })} />
-                  </div>
-                  <div className="toggle-row">
-                    <span>Визуализатор спектра</span>
-                    <button className={`toggle ${settings.visualizer !== false ? 'on' : ''}`} onClick={() => void updateSettings({ visualizer: settings.visualizer === false })} />
-                  </div>
-                  <div className="field">
-                    <label>Стиль визуализатора (в караоке)</label>
-                    <select
-                      className="select"
-                      value={visualizerMode}
-                      onChange={(e) => void updateSettings({ visualizerMode: e.target.value as VisualizerMode })}
-                    >
-                      <option value="bars">Спектр с пиками</option>
-                      <option value="wave">Неоновая волна</option>
-                      <option value="halo">Зеркальный ореол</option>
-                    </select>
-                  </div>
-                  <div className="btn-row" style={{ marginTop: 4 }}>
-                    <button className="btn" onClick={() => void handleExportBackup()}>Экспорт копии (.json)</button>
-                    <button className="btn" onClick={() => void handleImportBackup()}>Импорт копии</button>
-                  </div>
-                  <div className="toggle-row">
-                    <span>Сворачивать в трей при закрытии</span>
-                    <button className={`toggle ${settings.minimizeToTray ? 'on' : ''}`} onClick={() => void updateSettings({ minimizeToTray: !settings.minimizeToTray })} />
-                  </div>
-                  <div className="toggle-row">
-                    <span>Глобальные медиа-клавиши</span>
-                    <button className={`toggle ${settings.globalMediaKeys ? 'on' : ''}`} onClick={() => void updateSettings({ globalMediaKeys: !settings.globalMediaKeys })} />
-                  </div>
-                </div>
-                <div className="card">
-                  <div className="card-title">Горячие клавиши</div>
-                  <div className="hotkey-list">
-                    <div><kbd>Space</kbd> — Play / Pause</div>
-                    <div><kbd>Ctrl+←/→</kbd> — Пред. / След. трек</div>
-                    <div><kbd>←/→</kbd> — Перемотка ±5 сек</div>
-                    <div><kbd>↑/↓</kbd> — Громкость · <kbd>M</kbd> — Без звука</div>
-                    <div><kbd>S</kbd> — Перемешать · <kbd>R</kbd> — Повтор</div>
-                    <div><kbd>Ctrl+K</kbd> — Поиск · <kbd>Ctrl+P</kbd> — Палитра команд</div>
-                    <div><kbd>Ctrl+M</kbd> — Мини-плеер · <kbd>F</kbd> — Караоке</div>
-                    <div><kbd>L</kbd> — Текст песни · <kbd>E</kbd> — Эквалайзер & FX</div>
-                  </div>
-                </div>
-                <div className="card update-card">
-                  <div className="update-header">
-                    <div className="card-title" style={{ marginBottom: 0 }}>Обновления программы</div>
-                    <span className="update-version-badge">Vexa v{appVersion}</span>
-                  </div>
-                  <div className="toggle-row">
-                    <span>Проверять обновления при запуске</span>
-                    <button
-                      className={`toggle ${settings.autoCheckUpdates !== false ? 'on' : ''}`}
-                      onClick={() => void updateSettings({ autoCheckUpdates: settings.autoCheckUpdates === false })}
-                    />
-                  </div>
-                  <div className={`update-status-row status-${updateState}`}>
-                    {updateState === 'idle' && 'Нажмите «Проверить обновления», чтобы узнать о новых версиях.'}
-                    {updateState === 'checking' && 'Проверяем обновления на GitHub...'}
-                    {updateState === 'up-to-date' && `Установлена последняя версия (v${appVersion}).`}
-                    {updateState === 'available' && updateInfo?.version && `Доступна новая версия: Vexa v${updateInfo.version}!`}
-                    {updateState === 'downloading' && `Скачивание обновления... ${updateProgress?.percent ?? 0}%`}
-                    {updateState === 'installing' && 'Установка обновления и перезапуск Vexa...'}
-                    {updateState === 'error' && (updateError || 'Не удалось проверить обновления.')}
-                  </div>
-                  {updateInfo?.available && updateInfo.notes && (
-                    <div className="update-notes">{updateInfo.notes}</div>
-                  )}
-                  {(updateState === 'downloading' || updateState === 'installing') && updateProgress && (
-                    <div className="update-progress">
-                      <div className="update-progress-bar">
-                        <div className="update-progress-fill" style={{ width: `${updateProgress.percent}%` }} />
-                      </div>
-                      <div className="update-progress-meta">
-                        <span>
-                          {updateProgress.total > 0
-                            ? `${formatBytesMb(updateProgress.downloaded)} / ${formatBytesMb(updateProgress.total)}`
-                            : formatBytesMb(updateProgress.downloaded)}
-                        </span>
-                        <span>{updateProgress.percent}%</span>
-                      </div>
-                    </div>
-                  )}
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
-                    <button
-                      className="btn"
-                      disabled={updateState === 'checking' || updateState === 'downloading' || updateState === 'installing'}
-                      onClick={() => void handleCheckUpdate(false)}
-                    >
-                      <IconRefresh size={14} /> Проверить обновления
-                    </button>
-                    {updateInfo?.available && updateInfo.version && updateState !== 'downloading' && updateState !== 'installing' && (
-                      <button className="btn btn-primary" onClick={() => void handleInstallUpdate()}>
-                        <IconDownload size={14} /> Обновить до v{updateInfo.version}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
+            <SettingsPage
+              settings={settings}
+              visualizerMode={visualizerMode}
+              getAnalyser={engine.getAnalyser}
+              isPlaying={engine.state.isPlaying}
+              dislikedItems={dislikedItems}
+              onRestoreDisliked={handleRestoreDisliked}
+              onClearDisliked={handleClearDisliked}
+              appVersion={appVersion}
+              updateState={updateState}
+              updateInfo={updateInfo}
+              updateProgress={updateProgress}
+              updateError={updateError}
+              onUpdateSettings={updateSettings}
+              onUpdateCrossfade={updateCrossfadeOptimistic}
+              onPickDownloadsDir={() => void handlePickDownloadsDir()}
+              onExportBackup={() => void handleExportBackup()}
+              onImportBackup={() => void handleImportBackup()}
+              onCheckUpdate={() => void handleCheckUpdate(false)}
+              onInstallUpdate={() => void handleInstallUpdate()}
+            />
           ) : null}
         </main>
 
-        {/* Right Drawer: Lyrics & Queue */}
+        {/* Right Drawer: Now Playing, Lyrics & Queue */}
         <NowPlayingDrawer
           openTab={drawerTab}
           currentTrack={engine.state.currentTrack}
@@ -2714,18 +4267,44 @@ export function App() {
           lyrics={lyrics}
           lyricsLoading={lyricsLoading}
           lyricOffsetMs={lyricOffsetMs}
-          onLyricOffsetChange={handleLyricOffsetChange}
           onCopyLyrics={handleCopyLyrics}
-          onEditLyrics={() => engine.state.currentTrack && setLrcTarget(engine.state.currentTrack)}
           queue={engine.state.queue}
           currentIndex={engine.state.currentIndex}
+          isInLibrary={Boolean(engine.state.currentTrack && checkInLibrary(engine.state.currentTrack))}
+          onToggleLike={() => {
+            const tr = engine.state.currentTrack;
+            if (!tr || tr.isRadio || tr.localPath) return;
+            void handleAddOrDelete(tr, checkInLibrary(tr) ? 'library' : 'external');
+          }}
+          autoplaySimilar={settings?.autoplaySimilar !== false}
+          onToggleAutoplaySimilar={() =>
+            void updateSettings({ autoplaySimilar: settings?.autoplaySimilar === false })
+          }
+          onArtistClick={handleArtistClick}
+          onOpenAlbum={(track) => {
+            const al = track.album;
+            if (!al) return;
+            setActiveCustomPlId(null);
+            setPage('playlists');
+            void openPlaylist(
+              {
+                key: `${al.ownerId}_${al.id}`,
+                ownerId: al.ownerId,
+                playlistId: al.id,
+                accessHash: al.accessKey,
+                title: al.title,
+                authorName: track.artist,
+                coverUrl: al.coverUrl || track.coverUrl,
+                totalCount: 0,
+              },
+              false
+            );
+          }}
           onSeek={engine.seek}
           onPlayFromQueue={engine.playFromList}
           onRemoveFromQueue={engine.removeFromQueue}
           onMoveQueueItem={engine.moveQueueItem}
           onClearQueue={engine.clearQueue}
-          autoWave={settings?.autoWave !== false}
-          onToggleAutoWave={() => void updateSettings({ autoWave: settings?.autoWave === false })}
           onTabChange={setDrawerTab}
           onClose={() => setDrawerTab(null)}
         />
@@ -2736,17 +4315,33 @@ export function App() {
         <div className="pb-left">
           <button
             className="pb-cover-btn"
-            key={engine.state.currentTrack?.key || 'empty'}
             title="Открыть полноэкранный плеер (F)"
             onClick={() => engine.state.currentTrack && setFocusOpen(true)}
           >
+            {prevCoverUrl && (
+              <img
+                key={`pb-prev-${prevCoverUrl}`}
+                className="pb-cover pb-cover-prev"
+                src={prevCoverUrl}
+                alt=""
+                aria-hidden="true"
+              />
+            )}
             {engine.state.currentTrack?.coverUrl ? (
-              <img className="pb-cover" src={engine.state.currentTrack.coverUrl} alt="" />
+              <img
+                key={engine.state.currentTrack.key}
+                className="pb-cover pb-cover-enter"
+                src={engine.state.currentTrack.coverUrl}
+                alt=""
+              />
             ) : (
               <div className="pb-cover tr-cover-empty"><IconMusic size={18} /></div>
             )}
+            <span className="pb-cover-expand" aria-hidden="true">
+              <IconMaximize size={15} />
+            </span>
           </button>
-          <div className="pb-meta">
+          <div className="pb-meta pb-meta-swap" key={engine.state.currentTrack?.key || 'empty-meta'}>
             <div className="tr-title-line">
               <span className="pb-title">
                 {engine.state.currentTrack ? engine.state.currentTrack.title : 'Ничего не играет'}
@@ -2757,33 +4352,27 @@ export function App() {
               {engine.state.error ? (
                 engine.state.error
               ) : engine.state.currentTrack ? (
-                <button
-                  className="tr-artist-link"
-                  onClick={() => {
-                    const tr = engine.state.currentTrack;
-                    if (!tr) return;
-                    const first = tr.artists?.[0];
-                    handleArtistClick(first?.name || tr.artist.split(',')[0].trim(), first?.id);
-                  }}
-                >
-                  {engine.state.currentTrack.artist}
-                </button>
+                <ArtistLinks
+                  track={engine.state.currentTrack}
+                  linkClassName="tr-artist-link"
+                  onArtistClick={handleArtistClick}
+                />
               ) : (
                 'Выберите трек'
               )}
             </div>
           </div>
-          {engine.state.currentTrack && !engine.state.currentTrack.localPath && (
+          {engine.state.currentTrack && !engine.state.currentTrack.localPath && !engine.state.currentTrack.isRadio && (
             <button
-              className={`pb-heart-btn ${myTrackKeys.has(engine.state.currentTrack.key) ? 'liked' : ''}`}
-              title={myTrackKeys.has(engine.state.currentTrack.key) ? 'В «Моей музыке»' : 'Добавить в «Мою музыку»'}
+              className={`pb-heart-btn ${checkInLibrary(engine.state.currentTrack) ? 'liked' : ''}`}
+              title={checkInLibrary(engine.state.currentTrack) ? 'В «Моей музыке» (H)' : 'Добавить в «Мою музыку» (H)'}
               onClick={() => {
                 const tr = engine.state.currentTrack;
                 if (!tr) return;
-                void handleAddOrDelete(tr, myTrackKeys.has(tr.key) ? 'library' : 'external');
+                void handleAddOrDelete(tr, checkInLibrary(tr) ? 'library' : 'external');
               }}
             >
-              {myTrackKeys.has(engine.state.currentTrack.key) ? <IconHeartFilled size={15} /> : <IconHeart size={15} />}
+              {checkInLibrary(engine.state.currentTrack) ? <IconHeartFilled size={15} /> : <IconHeart size={15} />}
             </button>
           )}
           {engine.state.currentTrack && visualizerEnabled && (
@@ -2792,6 +4381,8 @@ export function App() {
               isPlaying={engine.state.isPlaying}
               enabled={visualizerEnabled}
               variant="mini"
+              mode={visualizerMode}
+              onCycleMode={handleCycleVisualizerMode}
             />
           )}
         </div>
@@ -2816,7 +4407,7 @@ export function App() {
             </button>
           </div>
           <div className="pb-seek-row">
-            <span className="pb-time">{formatTime(scrubRatio !== null ? scrubRatio * engine.state.duration : engine.state.currentTime)}</span>
+            <span className="pb-time">{engine.state.currentTrack?.isRadio ? 'LIVE' : formatTime(scrubRatio !== null ? scrubRatio * engine.state.duration : engine.state.currentTime)}</span>
             <div
               ref={seekBarRef}
               className="pb-seek"
@@ -2824,57 +4415,24 @@ export function App() {
               onMouseMove={handleSeekMouseMove}
               onMouseLeave={() => setSeekHover(null)}
             >
-              <div className="pb-seek-fill" style={{ width: `${progress * 100}%` }} />
-              {engine.state.loopA !== null && engine.state.duration > 0 && (
-                <div
-                  className="ab-segment"
-                  style={{
-                    left: `${Math.min(100, (engine.state.loopA / engine.state.duration) * 100)}%`,
-                    width: `${
-                      engine.state.loopB !== null
-                        ? Math.max(1, ((engine.state.loopB - engine.state.loopA) / engine.state.duration) * 100)
-                        : 1.2
-                    }%`,
-                  }}
-                />
+              <div
+                className={`pb-seek-fill ${engine.state.isCrossfading ? 'crossfading' : ''}`}
+                style={{ width: `${engine.state.currentTrack?.isRadio ? 100 : progress * 100}%` }}
+              />
+              {!engine.state.currentTrack?.isRadio && (
+                <span className="pb-seek-thumb" style={{ left: `${progress * 100}%` }} />
               )}
-              <span className="pb-seek-thumb" style={{ left: `${progress * 100}%` }} />
-              {seekHover && (
+              {seekHover && !engine.state.currentTrack?.isRadio && (
                 <span className="seek-tooltip" style={{ left: seekHover.x }}>
                   {formatTime(seekHover.ratio * engine.state.duration)}
                 </span>
               )}
             </div>
-            <span className="pb-time">{formatTime(engine.state.duration)}</span>
+            <span className="pb-time">{engine.state.currentTrack?.isRadio ? 'ЭФИР' : formatTime(engine.state.duration)}</span>
           </div>
         </div>
 
         <div className="pb-right">
-          <button
-            className={`speed-pill ${engine.state.loopA !== null ? 'active' : ''}`}
-            title="Повтор отрезка A–B (1 клик = старт A, 2 клик = конец B, 3 = сброс)"
-            onClick={() => {
-              const phase = engine.toggleAbLoop();
-              if (phase === 'setA') pushToast('Точка A установлена', 'info');
-              else if (phase === 'setB') pushToast('Точка B установлена — петля активна', 'ok');
-              else pushToast('Петля A–B сброшена', 'info');
-            }}
-          >
-            {engine.state.loopA !== null && engine.state.loopB !== null ? 'AB' : engine.state.loopA !== null ? 'A→' : 'A-B'}
-          </button>
-          <button
-            className={`speed-pill ${engine.state.playbackRate !== 1 ? 'active' : ''}`}
-            title="Скорость воспроизведения"
-            onClick={cyclePlaybackRate}
-          >
-            {engine.state.playbackRate}x
-          </button>
-
-          {engine.state.currentTrack && (
-            <button className="pb-btn" title="Подменить (FckCensor)" onClick={() => setOverrideTarget(engine.state.currentTrack)}>
-              <IconSwap size={15} />
-            </button>
-          )}
           <button
             className={`pb-btn ${currentEq.enabled ? 'active' : ''}`}
             title="Эквалайзер (E)"
@@ -2918,6 +4476,13 @@ export function App() {
             )}
           </div>
 
+          <button
+            className={`pb-btn ${drawerTab === 'now' ? 'active' : ''}`}
+            title="Сейчас играет"
+            onClick={() => setDrawerTab(drawerTab === 'now' ? null : 'now')}
+          >
+            <IconMusic size={16} />
+          </button>
           <button className={`pb-btn ${drawerTab === 'lyrics' ? 'active' : ''}`} title="Текст песни (L)" onClick={() => setDrawerTab(drawerTab === 'lyrics' ? null : 'lyrics')}>
             <IconLyrics size={16} />
           </button>
@@ -2927,30 +4492,136 @@ export function App() {
               <span className="pb-queue-badge">{engine.state.queue.length > 99 ? '99+' : engine.state.queue.length}</span>
             )}
           </button>
-          <button className="pb-btn" title="Полноэкранный плеер (F)" onClick={() => engine.state.currentTrack && setFocusOpen(true)}>
-            <IconMaximize size={15} />
-          </button>
-          <button className="pb-btn" title="Без звука (M)" onClick={engine.toggleMute}>
-            {engine.state.muted || engine.state.volume <= 0.01 ? <IconMute size={16} /> : <IconVolume size={16} />}
-          </button>
-          <input
-            className="pb-vol"
-            type="range"
-            min={0}
-            max={1}
-            step={0.02}
-            value={engine.state.muted ? 0 : engine.state.volume}
-            onChange={(e) => engine.setVolume(parseFloat(e.target.value))}
-          />
+          <div
+            className="pb-vol-wrap"
+            onWheel={(e) => {
+              e.preventDefault();
+              const next = Math.max(0, Math.min(1, engine.state.volume + (e.deltaY < 0 ? 0.05 : -0.05)));
+              engine.setVolume(next);
+              showVolTipTemporarily();
+            }}
+            onMouseEnter={() => setVolTipVisible(true)}
+            onMouseLeave={() => setVolTipVisible(false)}
+          >
+            {volTipVisible && (
+              <span className="pb-vol-tip">
+                {Math.round((engine.state.muted ? 0 : engine.state.volume) * 100)}%
+              </span>
+            )}
+            <button className="pb-btn" title="Без звука (M)" onClick={engine.toggleMute}>
+              {engine.state.muted || engine.state.volume <= 0.01 ? <IconMute size={16} /> : <IconVolume size={16} />}
+            </button>
+            <input
+              className="pb-vol"
+              type="range"
+              min={0}
+              max={1}
+              step={0.02}
+              value={engine.state.muted ? 0 : engine.state.volume}
+              onChange={(e) => {
+                engine.setVolume(parseFloat(e.target.value));
+                showVolTipTemporarily();
+              }}
+            />
+          </div>
         </div>
       </footer>
 
-      {/* Right-click Track Context Menu */}
+      {/* Right-click & 3-dots VK-style Track Popup Menu */}
       <TrackContextMenu
         menu={contextMenu}
+        vkPlaylists={editableVkPlaylists}
         customPlaylists={customPlaylists}
         onClose={() => setContextMenu(null)}
-        onPlayNow={(track) => engine.playFromList([track], 0)}
+        onShare={(track) => {
+          const shareText = track.localPath
+            ? `${track.artist} — ${track.title}`
+            : track.isRadio
+            ? `${track.title} (Онлайн-радио)`
+            : `https://vk.com/audio${track.ownerId}_${track.audioId}`;
+          void navigator.clipboard?.writeText(shareText).then(() => {
+            pushToast('Ссылка для отправки скопирована', 'ok');
+          });
+        }}
+        onOpenShareCard={(track) => setShareCardTrack(track)}
+        onDislike={handleDislikeTrack}
+        onStartRadio={(track) => void startTrackRadio(track)}
+        onOpenAlbum={(track) => {
+          const al = track.album;
+          if (!al) return;
+          const pl: VkPlaylist = {
+            key: `${al.ownerId}_${al.id}`,
+            ownerId: al.ownerId,
+            playlistId: al.id,
+            accessHash: al.accessKey,
+            title: al.title,
+            authorName: track.artist,
+            coverUrl: al.coverUrl || track.coverUrl,
+            totalCount: 0,
+            albumType: 'album',
+          };
+          setActiveCustomPlId(null);
+          setPage('playlists');
+          void openPlaylist(pl, false);
+        }}
+        onCopyLink={(track) => {
+          const link = track.localPath
+            ? `${track.artist} — ${track.title}`
+            : track.isRadio
+            ? track.url
+            : `https://vk.com/audio${track.ownerId}_${track.audioId}`;
+          void navigator.clipboard?.writeText(link).then(() => {
+            pushToast('Ссылка скопирована', 'ok');
+          });
+        }}
+        onAddToVkPlaylist={(pl, track) => {
+          void window.vkDesktop.addToVkPlaylist(pl.playlistId, pl.ownerId, track).then((res) => {
+            if (res.ok) {
+              pushToast(`Добавлено в VK плейлист «${pl.title}»`, 'ok');
+              void loadPlaylists();
+            } else {
+              pushToast(res.error || 'Не удалось добавить в VK плейлист', 'err');
+            }
+          });
+        }}
+        onAddToCustomPlaylist={addTrackToCustomPlaylist}
+        onCreatePlaylistWithTrack={(name, track) => {
+          if (!track.localPath && !track.isRadio && auth.authenticated) {
+            void window.vkDesktop.createVkPlaylist(name, track).then((res) => {
+              if (res.ok && res.playlist) {
+                void loadPlaylists();
+                pushToast(`VK плейлист «${name}» создан`, 'ok');
+              } else {
+                const accent = ACCENT_PRESETS[customPlaylists.length % ACCENT_PRESETS.length];
+                const next: CustomPlaylist = {
+                  id: `cpl_${Date.now()}`,
+                  title: name,
+                  accent,
+                  tracks: [track],
+                  createdAt: Date.now(),
+                };
+                saveCustomPlaylists([next, ...customPlaylists]);
+                pushToast(
+                  res.error
+                    ? `Создан локально (VK: ${res.error})`
+                    : `Плейлист «${name}» создан`,
+                  'info'
+                );
+              }
+            });
+            return;
+          }
+          const accent = ACCENT_PRESETS[customPlaylists.length % ACCENT_PRESETS.length];
+          const next: CustomPlaylist = {
+            id: `cpl_${Date.now()}`,
+            title: name,
+            accent,
+            tracks: [track],
+            createdAt: Date.now(),
+          };
+          saveCustomPlaylists([next, ...customPlaylists]);
+          pushToast(`Плейлист «${name}» создан`, 'ok');
+        }}
         onPlayNext={(track) => {
           engine.playNextInQueue(track);
           pushToast(`Следующим: «${track.title}»`, 'ok');
@@ -2960,16 +4631,8 @@ export function App() {
           pushToast(`Добавлено в очередь: «${track.title}»`, 'info');
         }}
         onOpenArtist={handleArtistClick}
-        onStartRadio={(track) => void startTrackRadio(track)}
-        onAddToCustomPlaylist={addTrackToCustomPlaylist}
         onOverride={setOverrideTarget}
         onDownload={(track) => void handleDownload(track)}
-        onShowInfo={setInfoTrack}
-        onCopy={(track) => {
-          void navigator.clipboard?.writeText(`${track.artist} — ${track.title}`).then(() => {
-            pushToast('Скопировано в буфер', 'ok');
-          });
-        }}
         onAddOrDelete={(track, mode) => void handleAddOrDelete(track, mode)}
       />
 
@@ -2996,16 +4659,30 @@ export function App() {
         lyrics={lyrics}
         lyricsLoading={lyricsLoading}
         lyricOffsetMs={lyricOffsetMs}
-        onLyricOffsetChange={handleLyricOffsetChange}
         onCopyLyrics={handleCopyLyrics}
-        onEditLyrics={() => engine.state.currentTrack && setLrcTarget(engine.state.currentTrack)}
         visualizerEnabled={visualizerEnabled}
         visualizerMode={visualizerMode}
         onCycleVisualizerMode={handleCycleVisualizerMode}
-        loopA={engine.state.loopA}
-        loopB={engine.state.loopB}
-        onToggleAbLoop={engine.toggleAbLoop}
         markReplaced={markReplaced}
+        isInLibrary={Boolean(engine.state.currentTrack && checkInLibrary(engine.state.currentTrack))}
+        onToggleLike={() => {
+          const tr = engine.state.currentTrack;
+          if (!tr || tr.isRadio || tr.localPath) return;
+          void handleAddOrDelete(tr, checkInLibrary(tr) ? 'library' : 'external');
+        }}
+        volume={engine.state.volume}
+        muted={engine.state.muted}
+        onVolumeChange={engine.setVolume}
+        onToggleMute={engine.toggleMute}
+        palette={coverPalette}
+        lyricsSize={settings?.lyricsSize ?? 'normal'}
+        lyricsAlign={settings?.lyricsAlign ?? 'left'}
+        focusLayout={settings?.focusLayout ?? 'classic'}
+        cinemaBeatGlow={settings?.cinemaBeatGlow !== false}
+        onFocusLayoutChange={(next) => void updateSettings({ focusLayout: next })}
+        onOpenShareCard={() => {
+          if (engine.state.currentTrack) setShareCardTrack(engine.state.currentTrack);
+        }}
         getAnalyser={engine.getAnalyser}
         onClose={() => setFocusOpen(false)}
         onTogglePlay={engine.togglePlayPause}
@@ -3018,51 +4695,29 @@ export function App() {
         onOverride={(t) => setOverrideTarget(t)}
         onArtistClick={handleArtistClick}
         onPlayFromQueue={engine.playFromList}
+        onMoveQueueItem={engine.moveQueueItem}
+        autoplaySimilar={settings?.autoplaySimilar !== false}
+        onToggleAutoplaySimilar={() =>
+          void updateSettings({ autoplaySimilar: settings?.autoplaySimilar === false })
+        }
       />
 
-      <CommandPalette
-        open={cmdOpen}
-        onClose={() => setCmdOpen(false)}
-        themes={themes}
-        tracks={allQuickTracks}
-        onNavigate={(nextPage) => {
-          setPage(nextPage);
-          if (nextPage === 'playlists') {
-            setActivePlaylist(null);
-            setActiveCustomPlId(null);
-          }
-          if (nextPage === 'downloads') void loadDownloads();
+      <WaveSettingsModal
+        open={waveModalOpen}
+        title={mixTitle}
+        categories={mixCategories}
+        selected={mixSettings}
+        onApply={(nextCfg) => {
+          persistMixSettings(nextCfg);
+          void startVkMix(nextCfg);
         }}
-        onPlayTrack={(track) => engine.playFromList([track], 0)}
-        onSelectTheme={(id) => void updateSettings({ activeTheme: id })}
-        onApplyEqPreset={(id) => {
-          const preset = EQ_PRESETS[id];
-          if (preset) {
-            void updateSettings({ equalizer: { ...currentEq, enabled: true, preset: id, gains: [...preset.gains] } });
-            pushToast(`EQ: ${preset.label}`, 'ok');
-          }
-        }}
-        onToggleFocus={() => engine.state.currentTrack && setFocusOpen((v) => !v)}
-        onToggleMini={() => void toggleMiniMode()}
-        onOpenEq={() => setEqOpen(true)}
-        onRefreshFck={() => void handleFckRefresh()}
-        onSetSleep={(m) => {
-          engine.setSleepTimer(m);
-          pushToast(m === 'off' ? 'Таймер сна выключен' : `Таймер сна: ${m === 'track' ? 'в конце трека' : `${m} мин`}`, 'info');
-        }}
+        onClose={() => setWaveModalOpen(false)}
       />
 
       <EqualizerModal
         open={eqOpen}
         eq={currentEq}
-        playbackRate={engine.state.playbackRate}
-        preservesPitch={engine.state.preservesPitch}
         onChange={updateEqualizerOptimistic}
-        onApplyVibe={(rate, pitchLocked, eqPatch) => {
-          engine.applyVibe(rate, pitchLocked);
-          if (eqPatch) updateEqualizerOptimistic({ ...currentEq, ...eqPatch });
-        }}
-        onSetPreservesPitch={engine.setPreservesPitch}
         onClose={() => setEqOpen(false)}
       />
 
@@ -3083,46 +4738,21 @@ export function App() {
         onSaved={() => void handleOverrideSaved()}
       />
 
-      <CustomLyricsModal
-        open={Boolean(lrcTarget)}
-        track={lrcTarget}
-        initialText={
-          lrcTarget
-            ? getCustomLyrics(lrcTarget.key) ??
-              (lrcTarget.key === engine.state.currentTrack?.key
-                ? lyrics && lyrics.timestamps.length >= 2
-                  ? lyrics.timestamps
-                      .map((t) => {
-                        const m = Math.floor(t.begin / 60000);
-                        const s = Math.floor((t.begin % 60000) / 1000);
-                        const cs = Math.floor((t.begin % 1000) / 10);
-                        return `[${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}] ${t.line}`;
-                      })
-                      .join('\n')
-                  : lyrics?.lines?.join('\n') || ''
-                : '')
-            : ''
+      <ShareCardModal
+        open={Boolean(shareCardTrack)}
+        track={shareCardTrack}
+        lyrics={
+          shareCardTrack && shareCardTrack.key === engine.state.currentTrack?.key
+            ? lyrics
+            : null
         }
-        hasCustom={Boolean(lrcTarget && getCustomLyrics(lrcTarget.key))}
-        onSave={(raw) => {
-          const tr = lrcTarget;
-          if (!tr) return;
-          saveCustomLyrics(tr.key, raw);
-          if (tr.key === engine.state.currentTrack?.key) {
-            setLyrics(parseCustomLrcText(raw));
-          }
-          pushToast('Свой текст сохранён', 'ok');
-        }}
-        onReset={() => {
-          const tr = lrcTarget;
-          if (!tr) return;
-          deleteCustomLyrics(tr.key);
-          if (tr.key === engine.state.currentTrack?.key) {
-            loadLyricsForTrack(tr);
-          }
-          pushToast('Исходный текст восстановлен', 'info');
-        }}
-        onClose={() => setLrcTarget(null)}
+        palette={
+          shareCardTrack && shareCardTrack.key === engine.state.currentTrack?.key
+            ? coverPalette
+            : null
+        }
+        onClose={() => setShareCardTrack(null)}
+        onNotify={pushToast}
       />
     </div>
   );

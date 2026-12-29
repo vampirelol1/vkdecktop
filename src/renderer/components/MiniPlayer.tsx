@@ -1,7 +1,16 @@
 import { useEffect, type MouseEvent, type WheelEvent } from 'react';
-import type { VkTrack } from '../../shared/types';
+import type { VisualizerMode, VkTrack } from '../../shared/types';
 import { AudioVisualizer } from './AudioVisualizer';
-import { IconMaximize, IconMusic, IconNext, IconPause, IconPlay, IconPrev } from './Icons';
+import {
+  IconHeart,
+  IconHeartFilled,
+  IconMaximize,
+  IconMusic,
+  IconNext,
+  IconPause,
+  IconPlay,
+  IconPrev,
+} from './Icons';
 
 interface Props {
   track: VkTrack | null;
@@ -11,6 +20,9 @@ interface Props {
   duration: number;
   activeLyric: string;
   visualizerEnabled: boolean;
+  visualizerMode: VisualizerMode;
+  isInLibrary: boolean;
+  onToggleLike: () => void;
   getAnalyser: () => AnalyserNode | null;
   onTogglePlay: () => void;
   onNext: () => void;
@@ -36,6 +48,9 @@ export function MiniPlayer({
   duration,
   activeLyric,
   visualizerEnabled,
+  visualizerMode,
+  isInLibrary,
+  onToggleLike,
   getAnalyser,
   onTogglePlay,
   onNext,
@@ -103,6 +118,15 @@ export function MiniPlayer({
           </div>
 
           <div className="mini-right-top">
+            {track && !track.isRadio && !track.localPath && (
+              <button
+                className={`mini-icon-btn mini-heart-btn ${isInLibrary ? 'liked' : ''}`}
+                title={isInLibrary ? 'Удалить из «Моей музыки»' : 'Добавить в «Мою музыку»'}
+                onClick={onToggleLike}
+              >
+                {isInLibrary ? <IconHeartFilled size={14} /> : <IconHeart size={14} />}
+              </button>
+            )}
             <button className="mini-icon-btn" title="Развернуть (Ctrl+M)" onClick={onExpand}>
               <IconMaximize size={15} />
             </button>
@@ -110,11 +134,11 @@ export function MiniPlayer({
         </div>
 
         <div className="mini-seek-row">
-          <span className="mini-time">{fmt(currentTime)}</span>
+          <span className="mini-time">{track?.isRadio ? 'LIVE' : fmt(currentTime)}</span>
           <div className="mini-seek" onClick={handleSeek}>
-            <div className="mini-seek-fill" style={{ width: `${progress * 100}%` }} />
+            <div className="mini-seek-fill" style={{ width: `${track?.isRadio ? 100 : progress * 100}%` }} />
           </div>
-          <span className="mini-time">{fmt(duration)}</span>
+          <span className="mini-time">{track?.isRadio ? 'ЭФИР' : fmt(duration)}</span>
         </div>
 
         <div className="mini-bottom">
@@ -123,6 +147,7 @@ export function MiniPlayer({
             isPlaying={isPlaying}
             enabled={visualizerEnabled}
             variant="mini"
+            mode={visualizerMode}
           />
           <div className="mini-controls">
             <button className="mini-ctrl-btn" onClick={onPrev}><IconPrev size={17} /></button>

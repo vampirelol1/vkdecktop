@@ -1,29 +1,46 @@
 import { useEffect, useRef, useState } from 'react';
 import type { VkLyricsResult, VkTrack } from '../../shared/types';
 import { findActiveLyricIndex, isInstrumentalGap } from '../utils/lyricsHelper';
-import { IconArrowDown, IconArrowUp, IconClose, IconCopy, IconMusic, IconTrash } from './Icons';
+import { ArtistLinks, splitTrackArtists } from './ArtistLinks';
+import {
+  IconArrowDown,
+  IconArrowUp,
+  IconClose,
+  IconCopy,
+  IconHeart,
+  IconHeartFilled,
+  IconMusic,
+  IconTrash,
+  IconUser,
+} from './Icons';
+
+export type DrawerTab = 'now' | 'lyrics' | 'queue' | null;
+
+const artistPhotoCache = new Map<string, string>();
 
 interface Props {
-  openTab: 'lyrics' | 'queue' | null;
+  openTab: DrawerTab;
   currentTrack: VkTrack | null;
   currentTime: number;
   lyrics: VkLyricsResult | null;
   lyricsLoading: boolean;
-  lyricOffsetMs: number;
-  onLyricOffsetChange: (nextMs: number) => void;
+  lyricOffsetMs?: number;
   onCopyLyrics: () => void;
-  onEditLyrics: () => void;
   queue: VkTrack[];
   currentIndex: number;
   onSeek: (ratio: number) => void;
   duration: number;
+  isInLibrary: boolean;
+  onToggleLike: () => void;
+  autoplaySimilar: boolean;
+  onToggleAutoplaySimilar: () => void;
+  onArtistClick: (name: string, id?: string) => void;
+  onOpenAlbum: (track: VkTrack) => void;
   onPlayFromQueue: (tracks: VkTrack[], idx: number) => void;
   onRemoveFromQueue: (idx: number) => void;
   onMoveQueueItem: (from: number, to: number) => void;
   onClearQueue: () => void;
-  autoWave: boolean;
-  onToggleAutoWave: () => void;
-  onTabChange: (tab: 'lyrics' | 'queue') => void;
+  onTabChange: (tab: Exclude<DrawerTab, null>) => void;
   onClose: () => void;
 }
 
@@ -33,38 +50,86 @@ export function NowPlayingDrawer({
   currentTime,
   lyrics,
   lyricsLoading,
-  lyricOffsetMs,
-  onLyricOffsetChange,
+  lyricOffsetMs = 0,
   onCopyLyrics,
-  onEditLyrics,
   queue,
   currentIndex,
   duration,
   onSeek,
+  isInLibrary,
+  onToggleLike,
+  autoplaySimilar,
+  onToggleAutoplaySimilar,
+  onArtistClick,
+  onOpenAlbum,
   onPlayFromQueue,
   onRemoveFromQueue,
   onMoveQueueItem,
   onClearQueue,
-  autoWave,
-  onToggleAutoWave,
   onTabChange,
   onClose,
 }: Props) {
   const activeLineRef = useRef<HTMLParagraphElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const autoScrollPausedRef = useRef(false);
   const pauseTimerRef = useRef<number | null>(null);
   const [showJumpBtn, setShowJumpBtn] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [artistPhoto, setArtistPhoto] = useState<string>('');
 
   const isSynced = Boolean(lyrics && lyrics.timestamps.length >= 2);
   const currentMs = currentTime * 1000;
   const activeLine = isSynced && lyrics ? findActiveLyricIndex(lyrics.timestamps, currentMs, lyricOffsetMs) : -1;
   const showGap = isSynced && lyrics ? isInstrumentalGap(lyrics.timestamps, activeLine, currentMs, lyricOffsetMs) : false;
 
+  const primaryArtist = currentTrack ? (splitTrackArtists(currentTrack)[0] ?? { name: currentTrack.artist }) : null;
+
+  useEffect(() => {
+    if (openTab !== 'now' || !primaryArtist?.name) {
+      setArtistPhoto('');
+      return;
+    }
+    const key = primaryArtist.name.toLowerCase();
+    const cached = artistPhotoCache.get(key);
+    if (cached !== undefined) {
+      setArtistPhoto(cached);
+      return;
+    }
+    let cancelled = false;
+    setArtistPhoto('');
+    void window.vkDesktop
+      .searchArtists(primaryArtist.name)
+      .then((list) => {
+        if (cancelled) return;
+        const hit =
+          list.find((a) => a.name.toLowerCase() === key) ??
+          list[0];
+        const url = hit?.photoUrl || '';
+        artistPhotoCache.set(key, url);
+        setArtistPhoto(url);
+      })
+      .catch(() => {
+        if (!cancelled) setArtistPhoto('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [openTab, primaryArtist?.name]);
+
+  const scrollActiveLine = (behavior: ScrollBehavior = 'smooth') => {
+    const box = scrollContainerRef.current;
+    const line = activeLineRef.current;
+    if (!box || !line) return;
+    const boxRect = box.getBoundingClientRect();
+    const lineRect = line.getBoundingClientRect();
+    const target = box.scrollTop + (lineRect.top - boxRect.top) - box.clientHeight / 2 + lineRect.height / 2;
+    box.scrollTo({ top: Math.max(0, target), behavior });
+  };
+
   useEffect(() => {
     if (openTab === 'lyrics' && activeLine >= 0 && !autoScrollPausedRef.current) {
-      activeLineRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      scrollActiveLine('smooth');
     }
   }, [openTab, activeLine]);
 
@@ -98,20 +163,29 @@ export function NowPlayingDrawer({
     autoScrollPausedRef.current = false;
     setShowJumpBtn(false);
     if (pauseTimerRef.current !== null) window.clearTimeout(pauseTimerRef.current);
-    activeLineRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    scrollActiveLine('smooth');
   };
 
   if (!openTab) return null;
+
+  const nextTrack =
+    currentIndex >= 0 && currentIndex + 1 < queue.length ? queue[currentIndex + 1] : null;
 
   return (
     <aside className="np-drawer">
       <div className="np-drawer-head">
         <div className="np-tabs">
           <button
+            className={`np-tab ${openTab === 'now' ? 'active' : ''}`}
+            onClick={() => onTabChange('now')}
+          >
+            Сейчас
+          </button>
+          <button
             className={`np-tab ${openTab === 'lyrics' ? 'active' : ''}`}
             onClick={() => onTabChange('lyrics')}
           >
-            Текст песни
+            Текст
           </button>
           <button
             className={`np-tab ${openTab === 'queue' ? 'active' : ''}`}
@@ -125,23 +199,128 @@ export function NowPlayingDrawer({
         </button>
       </div>
 
-      <div className="np-drawer-body" onWheel={handleManualScroll} onTouchMove={handleManualScroll}>
+      <div className="np-drawer-body" ref={scrollContainerRef} onWheel={handleManualScroll} onTouchMove={handleManualScroll}>
         {showJumpBtn && openTab === 'lyrics' && isSynced && (
           <button className="lyric-jump-btn" onClick={jumpToCurrent}>
             ↓ К текущей строке
           </button>
         )}
-        {openTab === 'lyrics' ? (
+
+        {openTab === 'now' ? (
+          !currentTrack ? (
+            <div className="empty-state">Включите трек, чтобы увидеть детали</div>
+          ) : (
+            <div className="np-now-view">
+              <div className="np-now-cover-wrap">
+                {currentTrack.coverUrl ? (
+                  <img className="np-now-cover" src={currentTrack.coverUrl} alt="" />
+                ) : (
+                  <div className="np-now-cover tr-cover-empty"><IconMusic size={48} /></div>
+                )}
+              </div>
+
+              <div className="np-now-meta-row">
+                <div className="np-now-meta">
+                  <div className="np-now-title">
+                    {currentTrack.title}
+                    {currentTrack.isReplaced && <span className="replaced-pill" title="FckCensor">⇄</span>}
+                  </div>
+                  <div className="np-now-artist">
+                    <ArtistLinks
+                      track={currentTrack}
+                      onArtistClick={onArtistClick}
+                    />
+                  </div>
+                </div>
+                {!currentTrack.isRadio && !currentTrack.localPath && (
+                  <button
+                    type="button"
+                    className={`pb-heart-btn ${isInLibrary ? 'liked' : ''}`}
+                    title={isInLibrary ? 'В «Моей музыке»' : 'Добавить в «Мою музыку»'}
+                    onClick={onToggleLike}
+                  >
+                    {isInLibrary ? <IconHeartFilled size={17} /> : <IconHeart size={17} />}
+                  </button>
+                )}
+              </div>
+
+              {primaryArtist && !currentTrack.isRadio && (
+                <div className="np-card">
+                  <div className="np-card-label">Об артисте</div>
+                  <button
+                    type="button"
+                    className="np-artist-card-btn"
+                    onClick={() => onArtistClick(primaryArtist.name, primaryArtist.id)}
+                  >
+                    {artistPhoto ? (
+                      <img className="np-artist-photo" src={artistPhoto} alt="" />
+                    ) : (
+                      <div className="np-artist-photo fallback"><IconUser size={18} /></div>
+                    )}
+                    <div className="np-artist-info">
+                      <div className="np-artist-name">{primaryArtist.name}</div>
+                      <div className="np-artist-sub">Открыть профиль артиста →</div>
+                    </div>
+                  </button>
+                </div>
+              )}
+
+              {currentTrack.album && (
+                <div className="np-card">
+                  <div className="np-card-label">Из альбома</div>
+                  <button
+                    type="button"
+                    className="np-album-card-btn"
+                    onClick={() => onOpenAlbum(currentTrack)}
+                  >
+                    {currentTrack.album.coverUrl ? (
+                      <img className="np-album-cover" src={currentTrack.album.coverUrl} alt="" />
+                    ) : (
+                      <div className="np-album-cover fallback"><IconMusic size={16} /></div>
+                    )}
+                    <div className="np-artist-info">
+                      <div className="np-artist-name">{currentTrack.album.title}</div>
+                      <div className="np-artist-sub">Открыть альбом →</div>
+                    </div>
+                  </button>
+                </div>
+              )}
+
+              {nextTrack && (
+                <div className="np-card">
+                  <div className="np-card-head">
+                    <span className="np-card-label">Далее в очереди</span>
+                    <button type="button" className="link-btn" onClick={() => onTabChange('queue')}>
+                      Вся очередь →
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="np-album-card-btn"
+                    onClick={() => onPlayFromQueue(queue, currentIndex + 1)}
+                  >
+                    {nextTrack.coverUrl ? (
+                      <img className="np-album-cover" src={nextTrack.coverUrl} alt="" />
+                    ) : (
+                      <div className="np-album-cover fallback"><IconMusic size={16} /></div>
+                    )}
+                    <div className="np-artist-info">
+                      <div className="np-artist-name">{nextTrack.title}</div>
+                      <div className="np-artist-sub">{nextTrack.artist}</div>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
+          )
+        ) : openTab === 'lyrics' ? (
           !currentTrack ? (
             <div className="empty-state">Включите трек, чтобы увидеть текст</div>
           ) : lyricsLoading ? (
             <div className="empty-state">Ищем текст песни...</div>
           ) : !lyrics || (!isSynced && (!lyrics.lines || lyrics.lines.length === 0)) ? (
             <div className="empty-state">
-              <div>Текст песни не найден</div>
-              <button className="btn" style={{ marginTop: 12 }} onClick={onEditLyrics}>
-                Добавить свой текст / LRC
-              </button>
+              <div>{currentTrack.isRadio ? 'Для онлайн-радио текст недоступен' : 'Текст песни не найден'}</div>
             </div>
           ) : (
             <div className="lyrics-box">
@@ -151,25 +330,11 @@ export function NowPlayingDrawer({
                   {lyrics.source ? ` · ${lyrics.source}` : ''}
                 </span>
                 <div style={{ display: 'flex', gap: 2 }}>
-                  <button className="icon-btn" title="Свой текст / LRC" onClick={onEditLyrics}>
-                    ✎
-                  </button>
                   <button className="icon-btn" title="Копировать текст" onClick={onCopyLyrics}>
                     <IconCopy size={13} />
                   </button>
                 </div>
               </div>
-
-              {isSynced && (
-                <div className="offset-bar">
-                  <span className="row-sub">Сдвиг:</span>
-                  <button className="offset-btn" onClick={() => onLyricOffsetChange(lyricOffsetMs - 200)}>-0.2с</button>
-                  <button className="offset-val" title="Сбросить сдвиг" onClick={() => onLyricOffsetChange(0)}>
-                    {lyricOffsetMs === 0 ? '0.0с' : `${lyricOffsetMs > 0 ? '+' : ''}${(lyricOffsetMs / 1000).toFixed(1)}с`}
-                  </button>
-                  <button className="offset-btn" onClick={() => onLyricOffsetChange(lyricOffsetMs + 200)}>+0.2с</button>
-                </div>
-              )}
 
               {isSynced && lyrics ? (
                 <>
@@ -214,11 +379,12 @@ export function NowPlayingDrawer({
           <div className="queue-list">
             <div className="queue-toolbar">
               <button
-                className={`autowave-pill ${autoWave ? 'active' : ''}`}
-                title="Автоматически подбирать похожие треки в конце очереди"
-                onClick={onToggleAutoWave}
+                type="button"
+                className={`autoplay-pill ${autoplaySimilar ? 'active' : ''}`}
+                title="Когда очередь закончится — автоматически добавлять похожие треки"
+                onClick={onToggleAutoplaySimilar}
               >
-                ≈ Автоволна {autoWave ? 'ВКЛ' : 'ВЫКЛ'}
+                ∞ Автопродолжение
               </button>
               {queue.length > 1 && (
                 <button className="link-btn" onClick={onClearQueue}>

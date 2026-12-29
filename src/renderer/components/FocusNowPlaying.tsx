@@ -1,19 +1,26 @@
-import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
-import type { RepeatMode, VisualizerMode, VkLyricsResult, VkTrack } from '../../shared/types';
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react';
+import type { FocusLayout, LyricsAlign, LyricsSize, RepeatMode, VisualizerMode, VkLyricsResult, VkTrack } from '../../shared/types';
 import { findActiveLyricIndex, isInstrumentalGap } from '../utils/lyricsHelper';
+import { ArtistLinks } from './ArtistLinks';
 import { AudioVisualizer } from './AudioVisualizer';
+import { CinemaMode } from './CinemaMode';
 import {
   IconClose,
   IconCopy,
   IconDownload,
+  IconHeart,
+  IconHeartFilled,
   IconMusic,
+  IconMute,
   IconNext,
   IconPause,
   IconPlay,
   IconPrev,
   IconRepeat,
+  IconShare,
   IconShuffle,
   IconSwap,
+  IconVolume,
 } from './Icons';
 
 interface Props {
@@ -28,17 +35,25 @@ interface Props {
   currentIndex: number;
   lyrics: VkLyricsResult | null;
   lyricsLoading: boolean;
-  lyricOffsetMs: number;
-  onLyricOffsetChange: (nextMs: number) => void;
+  lyricOffsetMs?: number;
   onCopyLyrics: () => void;
-  onEditLyrics: () => void;
   visualizerEnabled: boolean;
   visualizerMode: VisualizerMode;
   onCycleVisualizerMode: () => void;
-  loopA: number | null;
-  loopB: number | null;
-  onToggleAbLoop: () => void;
   markReplaced?: boolean;
+  isInLibrary: boolean;
+  onToggleLike: () => void;
+  volume: number;
+  muted: boolean;
+  onVolumeChange: (v: number) => void;
+  onToggleMute: () => void;
+  palette: [string, string, string, string] | null;
+  lyricsSize: LyricsSize;
+  lyricsAlign: LyricsAlign;
+  focusLayout: FocusLayout;
+  cinemaBeatGlow: boolean;
+  onFocusLayoutChange: (layout: FocusLayout) => void;
+  onOpenShareCard: () => void;
   getAnalyser: () => AnalyserNode | null;
   onClose: () => void;
   onTogglePlay: () => void;
@@ -51,7 +66,12 @@ interface Props {
   onOverride: (track: VkTrack) => void;
   onArtistClick: (name: string, id?: string) => void;
   onPlayFromQueue: (tracks: VkTrack[], idx: number) => void;
+  onMoveQueueItem: (from: number, to: number) => void;
+  autoplaySimilar: boolean;
+  onToggleAutoplaySimilar: () => void;
 }
+
+const translationCache = new Map<string, string[]>();
 
 function fmt(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00';
@@ -72,17 +92,25 @@ export function FocusNowPlaying({
   currentIndex,
   lyrics,
   lyricsLoading,
-  lyricOffsetMs,
-  onLyricOffsetChange,
+  lyricOffsetMs = 0,
   onCopyLyrics,
-  onEditLyrics,
   visualizerEnabled,
   visualizerMode,
   onCycleVisualizerMode,
-  loopA,
-  loopB,
-  onToggleAbLoop,
   markReplaced = true,
+  isInLibrary,
+  onToggleLike,
+  volume,
+  muted,
+  onVolumeChange,
+  onToggleMute,
+  palette,
+  lyricsSize,
+  lyricsAlign,
+  focusLayout,
+  cinemaBeatGlow,
+  onFocusLayoutChange,
+  onOpenShareCard,
   getAnalyser,
   onClose,
   onTogglePlay,
@@ -95,12 +123,41 @@ export function FocusNowPlaying({
   onOverride,
   onArtistClick,
   onPlayFromQueue,
+  onMoveQueueItem,
+  autoplaySimilar,
+  onToggleAutoplaySimilar,
 }: Props) {
   const [rightTab, setRightTab] = useState<'lyrics' | 'queue'>('lyrics');
   const [scrubRatio, setScrubRatio] = useState<number | null>(null);
   const [hoverInfo, setHoverInfo] = useState<{ ratio: number; x: number } | null>(null);
   const [showJumpBtn, setShowJumpBtn] = useState(false);
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [showTranslation, setShowTranslation] = useState(false);
+  const [translations, setTranslations] = useState<string[] | null>(null);
+  const [translating, setTranslating] = useState(false);
+  const [mounted, setMounted] = useState(open);
+  const [closing, setClosing] = useState(false);
+  const lastTrackRef = useRef<VkTrack | null>(track);
+  if (track) lastTrackRef.current = track;
+  const activeTrack = track ?? lastTrackRef.current;
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      setClosing(false);
+      return;
+    }
+    if (!mounted) return;
+    setClosing(true);
+    const t = window.setTimeout(() => {
+      setMounted(false);
+      setClosing(false);
+    }, 220);
+    return () => window.clearTimeout(t);
+  }, [open, mounted]);
   const activeLineRef = useRef<HTMLParagraphElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const seekBarRef = useRef<HTMLDivElement | null>(null);
   const autoScrollPausedRef = useRef(false);
   const pauseTimerRef = useRef<number | null>(null);
@@ -111,9 +168,19 @@ export function FocusNowPlaying({
   const activeLine = isSynced && lyrics ? findActiveLyricIndex(lyrics.timestamps, currentMs, lyricOffsetMs) : -1;
   const showGap = isSynced && lyrics ? isInstrumentalGap(lyrics.timestamps, activeLine, currentMs, lyricOffsetMs) : false;
 
+  const scrollActiveLine = (behavior: ScrollBehavior = 'smooth') => {
+    const box = scrollContainerRef.current;
+    const line = activeLineRef.current;
+    if (!box || !line) return;
+    const boxRect = box.getBoundingClientRect();
+    const lineRect = line.getBoundingClientRect();
+    const target = box.scrollTop + (lineRect.top - boxRect.top) - box.clientHeight / 2 + lineRect.height / 2;
+    box.scrollTo({ top: Math.max(0, target), behavior });
+  };
+
   useEffect(() => {
     if (open && rightTab === 'lyrics' && activeLine >= 0 && !autoScrollPausedRef.current) {
-      activeLineRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      scrollActiveLine('smooth');
     }
   }, [open, rightTab, activeLine]);
 
@@ -124,7 +191,42 @@ export function FocusNowPlaying({
       window.clearTimeout(pauseTimerRef.current);
       pauseTimerRef.current = null;
     }
+    const cached = track?.key ? translationCache.get(track.key) : undefined;
+    setTranslations(cached ?? null);
   }, [track?.key]);
+
+  // #4 Bilingual lyrics translation (Classic Focus Mode only)
+  useEffect(() => {
+    if (!showTranslation || !open || focusLayout !== 'classic' || !track || !lyrics) return;
+    const sourceLines = isSynced
+      ? lyrics.timestamps.map((t) => t.line)
+      : (lyrics.lines ?? []);
+    if (sourceLines.length === 0) return;
+    const cacheKey = `${track.key}:${isSynced ? 's' : 'p'}:${sourceLines.length}`;
+    const cached = translationCache.get(cacheKey);
+    if (cached) {
+      setTranslations(cached);
+      return;
+    }
+    let cancelled = false;
+    setTranslating(true);
+    void window.vkDesktop
+      .translateLyrics(sourceLines, 'ru')
+      .then((res) => {
+        if (cancelled) return;
+        translationCache.set(cacheKey, res);
+        setTranslations(res);
+      })
+      .catch(() => {
+        if (!cancelled) setTranslations(null);
+      })
+      .finally(() => {
+        if (!cancelled) setTranslating(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showTranslation, open, focusLayout, track, lyrics, isSynced]);
 
   useEffect(() => {
     return () => {
@@ -149,10 +251,52 @@ export function FocusNowPlaying({
     autoScrollPausedRef.current = false;
     setShowJumpBtn(false);
     if (pauseTimerRef.current !== null) window.clearTimeout(pauseTimerRef.current);
-    activeLineRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    scrollActiveLine('smooth');
   };
 
-  if (!open || !track) return null;
+  if (!mounted || !activeTrack) return null;
+
+  if (focusLayout === 'cinema') {
+    return (
+      <div className={closing ? 'focus-exit-wrap closing' : 'focus-exit-wrap'}>
+      <CinemaMode
+        open={open}
+        track={activeTrack}
+        isPlaying={isPlaying}
+        currentTime={currentTime}
+        duration={duration}
+        shuffle={shuffle}
+        repeat={repeat}
+        queue={queue}
+        currentIndex={currentIndex}
+        lyrics={lyrics}
+        lyricsLoading={lyricsLoading}
+        lyricOffsetMs={lyricOffsetMs}
+        isInLibrary={isInLibrary}
+        volume={volume}
+        muted={muted}
+        palette={palette}
+        cinemaBeatGlow={cinemaBeatGlow}
+        onLayoutChange={onFocusLayoutChange}
+        getAnalyser={getAnalyser}
+        onClose={onClose}
+        onTogglePlay={onTogglePlay}
+        onNext={onNext}
+        onPrev={onPrev}
+        onShuffle={onShuffle}
+        onRepeat={onRepeat}
+        onSeek={onSeek}
+        onToggleLike={onToggleLike}
+        onVolumeChange={onVolumeChange}
+        onToggleMute={onToggleMute}
+        onOpenShareCard={onOpenShareCard}
+        onArtistClick={onArtistClick}
+        onPlayFromQueue={onPlayFromQueue}
+        onMoveQueueItem={onMoveQueueItem}
+      />
+      </div>
+    );
+  }
 
   const progress =
     scrubRatio !== null
@@ -205,16 +349,49 @@ export function FocusNowPlaying({
     setHoverInfo({ ratio, x: e.clientX - rect.left });
   };
 
+  const meshStyle = palette
+    ? ({
+        '--fm-c1': palette[0],
+        '--fm-c2': palette[1],
+        '--fm-c3': palette[2],
+        '--fm-c4': palette[3],
+      } as CSSProperties)
+    : undefined;
+
   return (
-    <div className="focus-overlay">
-      {track.coverUrl && (
-        <div className="focus-bg" style={{ backgroundImage: `url("${track.coverUrl}")` }} />
+    <div className={`focus-overlay ${closing ? 'focus-closing' : ''}`}>
+      <div className="focus-mesh" style={meshStyle} aria-hidden="true">
+        <span className="focus-orb o1" />
+        <span className="focus-orb o2" />
+        <span className="focus-orb o3" />
+        <span className="focus-orb o4" />
+      </div>
+      {activeTrack.coverUrl && (
+        <div className="focus-bg" style={{ backgroundImage: `url("${activeTrack.coverUrl}")` }} />
       )}
       <div className="focus-shade" />
 
-      <button className="focus-close" title="Закрыть (Esc)" onClick={onClose}>
-        <IconClose size={20} />
-      </button>
+      <div className="focus-top-actions">
+        <div className="focus-layout-switch" role="group" aria-label="Вид полноэкранного плеера">
+          <button
+            type="button"
+            className="focus-layout-btn active"
+            onClick={() => onFocusLayoutChange('classic')}
+          >
+            Классика
+          </button>
+          <button
+            type="button"
+            className="focus-layout-btn"
+            onClick={() => onFocusLayoutChange('cinema')}
+          >
+            Кино
+          </button>
+        </div>
+        <button className="focus-close" title="Закрыть (Esc)" onClick={onClose}>
+          <IconClose size={20} />
+        </button>
+      </div>
 
       <div className="focus-grid">
         <div className="focus-left">
@@ -222,19 +399,19 @@ export function FocusNowPlaying({
             <div className="vinyl-disc" aria-hidden="true">
               <div className="vinyl-grooves" />
               <div className="vinyl-label">
-                {track.coverUrl ? (
-                  <img src={track.coverUrl} alt="" />
+                {activeTrack.coverUrl ? (
+                  <img src={activeTrack.coverUrl} alt="" />
                 ) : (
                   <div className="vinyl-label-dot" />
                 )}
               </div>
               <div className="vinyl-hole" />
             </div>
-            <div className={`focus-cover-wrap ${isPlaying ? 'playing' : ''}`} key={track.key}>
-              {track.coverUrl ? (
-                <img className="focus-cover" src={track.coverUrl} alt="" />
+            <div className={`focus-cover-wrap ${isPlaying ? 'playing' : ''}`} key={activeTrack.key}>
+              {activeTrack.coverUrl ? (
+                <img className="focus-cover track-swap-fade" src={activeTrack.coverUrl} alt="" />
               ) : (
-                <div className="focus-cover focus-cover-empty"><IconMusic size={64} /></div>
+                <div className="focus-cover focus-cover-empty track-swap-fade"><IconMusic size={64} /></div>
               )}
             </div>
           </div>
@@ -248,22 +425,28 @@ export function FocusNowPlaying({
             onCycleMode={onCycleVisualizerMode}
           />
 
-          <div className="focus-meta">
+          <div className="focus-meta track-swap-fade" key={`meta-${activeTrack.key}`}>
             <div className="focus-title-row">
-              <h2>{track.title}</h2>
-              {markReplaced && track.isReplaced && <span className="replaced-pill">⇄ FckCensor</span>}
+              <h2>{activeTrack.title}</h2>
+              {markReplaced && activeTrack.isReplaced && <span className="replaced-pill">⇄ FckCensor</span>}
+              {!activeTrack.isRadio && !activeTrack.localPath && (
+                <button
+                  type="button"
+                  className={`focus-heart-btn ${isInLibrary ? 'liked' : ''}`}
+                  title={isInLibrary ? 'Удалить из «Моей музыки» (H)' : 'Добавить в «Мою музыку» (H)'}
+                  onClick={onToggleLike}
+                >
+                  {isInLibrary ? <IconHeartFilled size={18} /> : <IconHeart size={18} />}
+                </button>
+              )}
             </div>
             <p>
-              <button
-                className="focus-artist-link"
-                onClick={() => {
-                  const first = track.artists?.[0];
-                  onClose();
-                  onArtistClick(first?.name || track.artist.split(',')[0].trim(), first?.id);
-                }}
-              >
-                {track.artist}
-              </button>
+              <ArtistLinks
+                track={activeTrack}
+                linkClassName="focus-artist-link"
+                beforeClick={onClose}
+                onArtistClick={onArtistClick}
+              />
             </p>
           </div>
 
@@ -276,15 +459,6 @@ export function FocusNowPlaying({
               onMouseLeave={() => setHoverInfo(null)}
             >
               <div className="focus-seek-fill" style={{ width: `${progress * 100}%` }} />
-              {loopA !== null && duration > 0 && (
-                <div
-                  className="ab-segment"
-                  style={{
-                    left: `${Math.min(100, (loopA / duration) * 100)}%`,
-                    width: `${loopB !== null ? Math.max(1, ((loopB - loopA) / duration) * 100) : 1.2}%`,
-                  }}
-                />
-              )}
               {hoverInfo && (
                 <span className="seek-tooltip" style={{ left: hoverInfo.x }}>
                   {fmt(hoverInfo.ratio * duration)}
@@ -292,8 +466,8 @@ export function FocusNowPlaying({
               )}
             </div>
             <div className="focus-times">
-              <span>{fmt(scrubRatio !== null ? scrubRatio * duration : currentTime)}</span>
-              <span>{fmt(duration)}</span>
+              <span>{activeTrack.isRadio ? 'LIVE' : fmt(scrubRatio !== null ? scrubRatio * duration : currentTime)}</span>
+              <span>{activeTrack.isRadio ? 'ЭФИР' : fmt(duration)}</span>
             </div>
           </div>
 
@@ -310,24 +484,41 @@ export function FocusNowPlaying({
             </button>
           </div>
 
-          <div className="focus-actions">
-            <button
-              className={`btn ${loopA !== null ? 'ab-active' : ''}`}
-              title="Повтор отрезка A–B"
-              onClick={onToggleAbLoop}
-            >
-              {loopA !== null && loopB !== null
-                ? `A–B ${fmt(loopA)}–${fmt(loopB)}`
-                : loopA !== null
-                ? `A: ${fmt(loopA)} → B?`
-                : 'A–B'}
+          {!activeTrack.isRadio && (
+            <div className="focus-actions">
+              <button className="btn" onClick={() => onOverride(activeTrack)}>
+                <IconSwap size={14} /> Подменить
+              </button>
+              <button className="btn" onClick={() => onDownload(activeTrack)}>
+                <IconDownload size={14} /> Скачать
+              </button>
+              <button className="btn" title="Создать PNG-карточку трека" onClick={onOpenShareCard}>
+                <IconShare size={14} /> Карточка
+              </button>
+            </div>
+          )}
+
+          <div
+            className="focus-vol-row"
+            onWheel={(e) => {
+              e.preventDefault();
+              const next = Math.max(0, Math.min(1, volume + (e.deltaY < 0 ? 0.05 : -0.05)));
+              onVolumeChange(next);
+            }}
+          >
+            <button type="button" className="pb-btn" title="Без звука (M)" onClick={onToggleMute}>
+              {muted || volume <= 0.01 ? <IconMute size={16} /> : <IconVolume size={16} />}
             </button>
-            <button className="btn" onClick={() => onOverride(track)}>
-              <IconSwap size={14} /> Подменить
-            </button>
-            <button className="btn" onClick={() => onDownload(track)}>
-              <IconDownload size={14} /> Скачать
-            </button>
+            <input
+              className="focus-vol-slider"
+              type="range"
+              min={0}
+              max={1}
+              step={0.02}
+              value={muted ? 0 : volume}
+              onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
+            />
+            <span className="focus-vol-pct">{Math.round((muted ? 0 : volume) * 100)}%</span>
           </div>
         </div>
 
@@ -343,26 +534,34 @@ export function FocusNowPlaying({
             </div>
             {rightTab === 'lyrics' && lyrics && (isSynced || (lyrics.lines && lyrics.lines.length > 0)) && (
               <div className="focus-lyric-controls">
-                {isSynced && (
-                  <div className="offset-bar dark">
-                    <button className="offset-btn" onClick={() => onLyricOffsetChange(lyricOffsetMs - 200)}>-0.2с</button>
-                    <button className="offset-val" onClick={() => onLyricOffsetChange(0)}>
-                      {lyricOffsetMs === 0 ? 'SYNC' : `${lyricOffsetMs > 0 ? '+' : ''}${(lyricOffsetMs / 1000).toFixed(1)}с`}
-                    </button>
-                    <button className="offset-btn" onClick={() => onLyricOffsetChange(lyricOffsetMs + 200)}>+0.2с</button>
-                  </div>
-                )}
-                <button className="icon-btn focus-copy-btn" title="Свой текст / LRC" onClick={onEditLyrics}>
-                  ✎
+                <button
+                  type="button"
+                  className={`focus-tr-toggle ${showTranslation ? 'active' : ''}`}
+                  title="Показать перевод текста на русский (только в Классике)"
+                  onClick={() => setShowTranslation((v) => !v)}
+                >
+                  {translating ? 'Переводим...' : 'Перевод'}
                 </button>
                 <button className="icon-btn focus-copy-btn" title="Копировать текст" onClick={onCopyLyrics}>
                   <IconCopy size={14} />
                 </button>
               </div>
             )}
+            {rightTab === 'queue' && (
+              <div className="focus-lyric-controls">
+                <button
+                  type="button"
+                  className={`focus-tr-toggle ${autoplaySimilar ? 'active' : ''}`}
+                  title="Автопродолжение похожими треками в конце очереди"
+                  onClick={onToggleAutoplaySimilar}
+                >
+                  ∞ Автопродолжение
+                </button>
+              </div>
+            )}
           </div>
 
-          <div className="focus-scroll" onWheel={handleManualScroll} onTouchMove={handleManualScroll}>
+          <div className="focus-scroll" ref={scrollContainerRef} onWheel={handleManualScroll} onTouchMove={handleManualScroll}>
             {showJumpBtn && rightTab === 'lyrics' && isSynced && (
               <button className="lyric-jump-btn focus" onClick={jumpToCurrent}>
                 ↓ К текущей строке
@@ -373,13 +572,10 @@ export function FocusNowPlaying({
                 <div className="empty-state">Ищем текст песни...</div>
               ) : !lyrics || (!isSynced && (!lyrics.lines || lyrics.lines.length === 0)) ? (
                 <div className="empty-state">
-                  <div>Текст для этого трека не найден</div>
-                  <button className="btn" style={{ marginTop: 12, color: '#fff', borderColor: 'rgba(255,255,255,0.24)' }} onClick={onEditLyrics}>
-                    Добавить свой текст / LRC
-                  </button>
+                  <div>{activeTrack.isRadio ? 'Для онлайн-радио текст недоступен' : 'Текст для этого трека не найден'}</div>
                 </div>
               ) : isSynced ? (
-                <div className="focus-lyrics">
+                <div className={`focus-lyrics size-${lyricsSize} align-${lyricsAlign}`}>
                   {activeLine === -1 && showGap && (
                     <div className="interlude-dots large"><span /><span /><span /></div>
                   )}
@@ -399,6 +595,9 @@ export function FocusNowPlaying({
                           }}
                         >
                           {item.line}
+                          {showTranslation && translations && translations[idx] && (
+                            <span className="focus-lyric-tr">{translations[idx]}</span>
+                          )}
                         </p>
                         {isActive && showGap && (
                           <div className="interlude-dots large"><span /><span /><span /></div>
@@ -408,9 +607,14 @@ export function FocusNowPlaying({
                   })}
                 </div>
               ) : (
-                <div className="focus-lyrics plain">
+                <div className={`focus-lyrics plain size-${lyricsSize} align-${lyricsAlign}`}>
                   {lyrics.lines?.map((line, idx) => (
-                    <p key={idx} className="focus-lyric-line plain">{line || '·'}</p>
+                    <p key={idx} className="focus-lyric-line plain">
+                      {line || '·'}
+                      {showTranslation && translations && translations[idx] && (
+                        <span className="focus-lyric-tr">{translations[idx]}</span>
+                      )}
+                    </p>
                   ))}
                 </div>
               )
@@ -419,7 +623,29 @@ export function FocusNowPlaying({
                 {queue.map((t, i) => (
                   <div
                     key={`${t.key}-fq-${i}`}
-                    className={`queue-item ${i === currentIndex ? 'active' : ''}`}
+                    draggable
+                    onDragStart={() => setDragIdx(i)}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (dragOverIdx !== i) setDragOverIdx(i);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverIdx === i) setDragOverIdx(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (dragIdx !== null && dragIdx !== i) {
+                        onMoveQueueItem(dragIdx, i);
+                      }
+                      setDragIdx(null);
+                      setDragOverIdx(null);
+                    }}
+                    onDragEnd={() => {
+                      setDragIdx(null);
+                      setDragOverIdx(null);
+                    }}
+                    className={`queue-item ${i === currentIndex ? 'active' : ''} ${dragOverIdx === i && dragIdx !== i ? 'drag-over' : ''} ${dragIdx === i ? 'dragging' : ''}`}
                     onClick={() => onPlayFromQueue(queue, i)}
                   >
                     {t.coverUrl ? (

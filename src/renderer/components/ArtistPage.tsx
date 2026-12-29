@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { VkArtistProfile, VkPlaylist, VkTrack } from '../../shared/types';
+import { splitTrackArtists } from './ArtistLinks';
 import {
   IconChevronLeft,
   IconDownload,
@@ -18,6 +19,7 @@ interface Props {
   canGoBack: boolean;
   libraryTracks: VkTrack[];
   libraryKeys: Set<string>;
+  isTrackInLibrary?: (track: VkTrack) => boolean;
   currentKey: string | null;
   isPlaying: boolean;
   markReplaced: boolean;
@@ -41,6 +43,7 @@ export function ArtistPage({
   canGoBack,
   libraryTracks,
   libraryKeys,
+  isTrackInLibrary,
   currentKey,
   isPlaying,
   markReplaced,
@@ -65,11 +68,11 @@ export function ArtistPage({
   const related = profile?.relatedArtists ?? [];
 
   const inLibraryTracks = useMemo(() => {
-    const target = displayName.toLowerCase();
-    return libraryTracks.filter(
-      (t) =>
-        t.artist.toLowerCase().includes(target) ||
-        Boolean(t.artists?.some((a) => a.name.toLowerCase() === target))
+    const target = displayName.toLowerCase().replace(/ё/g, 'е').trim();
+    return libraryTracks.filter((t) =>
+      splitTrackArtists(t).some(
+        (a) => a.name.toLowerCase().replace(/ё/g, 'е').trim() === target
+      )
     );
   }, [libraryTracks, displayName]);
 
@@ -190,6 +193,7 @@ export function ArtistPage({
           isPlaying={isPlaying}
           markReplaced={markReplaced}
           libraryKeys={libraryKeys}
+          isTrackInLibrary={isTrackInLibrary}
           onPlay={onPlay}
           onOverride={onOverride}
           onDownload={onDownload}
