@@ -184,26 +184,33 @@ export function FocusNowPlaying({
     }
   }, [open, rightTab, activeLine]);
 
+  const sourceLines = lyrics
+    ? isSynced
+      ? lyrics.timestamps.map((t) => t.line)
+      : (lyrics.lines ?? [])
+    : [];
+  const translationCacheKey =
+    track && sourceLines.length > 0
+      ? `${track.key}:${isSynced ? 's' : 'p'}:${sourceLines.length}`
+      : '';
+
   useEffect(() => {
     autoScrollPausedRef.current = false;
     setShowJumpBtn(false);
+    setTranslating(false);
     if (pauseTimerRef.current !== null) {
       window.clearTimeout(pauseTimerRef.current);
       pauseTimerRef.current = null;
     }
-    const cached = track?.key ? translationCache.get(track.key) : undefined;
+    const cached = translationCacheKey ? translationCache.get(translationCacheKey) : undefined;
     setTranslations(cached ?? null);
-  }, [track?.key]);
+  }, [track?.key, translationCacheKey]);
 
   // #4 Bilingual lyrics translation (Classic Focus Mode only)
   useEffect(() => {
     if (!showTranslation || !open || focusLayout !== 'classic' || !track || !lyrics) return;
-    const sourceLines = isSynced
-      ? lyrics.timestamps.map((t) => t.line)
-      : (lyrics.lines ?? []);
-    if (sourceLines.length === 0) return;
-    const cacheKey = `${track.key}:${isSynced ? 's' : 'p'}:${sourceLines.length}`;
-    const cached = translationCache.get(cacheKey);
+    if (!translationCacheKey || sourceLines.length === 0) return;
+    const cached = translationCache.get(translationCacheKey);
     if (cached) {
       setTranslations(cached);
       return;
@@ -214,7 +221,7 @@ export function FocusNowPlaying({
       .translateLyrics(sourceLines, 'ru')
       .then((res) => {
         if (cancelled) return;
-        translationCache.set(cacheKey, res);
+        translationCache.set(translationCacheKey, res);
         setTranslations(res);
       })
       .catch(() => {
@@ -226,7 +233,8 @@ export function FocusNowPlaying({
     return () => {
       cancelled = true;
     };
-  }, [showTranslation, open, focusLayout, track, lyrics, isSynced]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showTranslation, open, focusLayout, track?.key, translationCacheKey]);
 
   useEffect(() => {
     return () => {

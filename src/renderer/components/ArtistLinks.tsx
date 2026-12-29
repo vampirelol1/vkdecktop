@@ -34,7 +34,7 @@ export function ArtistLinks({
   className,
   linkClassName = 'tr-artist-link',
   sepClassName = 'tr-artist-sep',
-  stopPropagation = false,
+  stopPropagation = true,
   beforeClick,
 }: Props) {
   const refs = splitTrackArtists(track);

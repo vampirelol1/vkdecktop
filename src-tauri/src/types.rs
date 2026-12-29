@@ -86,8 +86,6 @@ pub struct EqSettingsPatch {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
-    #[serde(default = "default_api_domain")]
-    pub api_domain: String,
     #[serde(default = "default_theme")]
     pub active_theme: String,
     #[serde(default = "default_accent")]
@@ -138,6 +136,8 @@ pub struct AppSettings {
     pub autoplay_similar: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_player_bar_style")]
+    pub player_bar_style: String,
     #[serde(default)]
     pub equalizer: EqSettings,
     #[serde(default)]
@@ -147,7 +147,6 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            api_domain: default_api_domain(),
             active_theme: default_theme(),
             accent_color: default_accent(),
             custom_css: String::new(),
@@ -173,6 +172,7 @@ impl Default for AppSettings {
             cinema_beat_glow: true,
             autoplay_similar: true,
             auto_check_updates: true,
+            player_bar_style: default_player_bar_style(),
             equalizer: EqSettings::default(),
             discord_rpc: DiscordRpcSettings::default(),
         }
@@ -182,7 +182,6 @@ impl Default for AppSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPatch {
-    pub api_domain: Option<String>,
     pub active_theme: Option<String>,
     pub accent_color: Option<String>,
     pub custom_css: Option<String>,
@@ -208,6 +207,7 @@ pub struct SettingsPatch {
     pub cinema_beat_glow: Option<bool>,
     pub autoplay_similar: Option<bool>,
     pub auto_check_updates: Option<bool>,
+    pub player_bar_style: Option<String>,
     pub equalizer: Option<EqSettingsPatch>,
     pub discord_rpc: Option<DiscordRpcSettingsPatch>,
 }
@@ -355,6 +355,12 @@ pub struct VkTrack {
     pub album: Option<VkAlbumRef>,
     pub duration: f64,
     pub cover_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<i64>,
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_key: Option<String>,
@@ -372,6 +378,8 @@ pub struct VkTrack {
     pub file_size_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_radio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_explicit: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -386,6 +394,8 @@ pub struct VkPlaylist {
     pub subtitle: Option<String>,
     pub author_name: String,
     pub cover_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb_url: Option<String>,
     pub total_count: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main_color: Option<String>,
@@ -395,6 +405,8 @@ pub struct VkPlaylist {
     pub year: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub album_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_explicit: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -407,13 +419,98 @@ pub struct CreatePlaylistResult {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VkArtistBanner {
+    pub id: i64,
+    pub title: String,
+    pub text: String,
+    pub image_url: String,
+    pub action_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VkArtistOfficialLink {
+    pub title: String,
+    pub subtitle: String,
+    pub url: String,
+    pub photo_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VkArtistSimilar {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    pub name: String,
+    pub photo_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VkMiniAppUrlResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VkSearchCollectionsResult {
+    pub albums: Vec<VkPlaylist>,
+    pub playlists: Vec<VkPlaylist>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VkArtistProfile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     pub name: String,
     pub photo_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bio: Option<String>,
+    #[serde(default)]
+    pub is_followed: bool,
+    #[serde(default)]
+    pub can_follow: bool,
+    #[serde(default)]
+    pub banners: Vec<VkArtistBanner>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popular_section_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub releases_section_id: Option<String>,
+    #[serde(default)]
+    pub featured_releases: Vec<VkPlaylist>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub featured_section_id: Option<String>,
+    #[serde(default)]
+    pub in_playlists: Vec<VkPlaylist>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_playlists_section_id: Option<String>,
+    #[serde(default)]
+    pub official_links: Vec<VkArtistOfficialLink>,
+    #[serde(default)]
+    pub videos: Vec<VkVideoClip>,
+    #[serde(default)]
+    pub similar_artists: Vec<VkArtistSimilar>,
     pub tracks: Vec<VkTrack>,
     pub albums: Vec<VkPlaylist>,
     pub related_artists: Vec<String>,
@@ -791,8 +888,8 @@ pub struct ProxyConfig {
 fn default_true() -> bool {
     true
 }
-fn default_api_domain() -> String {
-    "api.vk.com".to_string()
+fn default_player_bar_style() -> String {
+    "classic".to_string()
 }
 fn default_theme() -> String {
     "vkx-dark".to_string()

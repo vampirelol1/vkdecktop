@@ -154,6 +154,15 @@ export async function initPlatformBridge(): Promise<void> {
     getPopular: (offset = 0) => invoke('vk_popular', { offset }),
     getArtistProfile: (name: string, artistId?: string) =>
       invoke('vk_artist_profile', { name, artistId }),
+    followArtist: (artistId: string, follow: boolean) =>
+      invoke('vk_follow_artist', { artistId, follow }),
+    getMiniAppUrl: (appId: number, hash?: string) =>
+      invoke('vk_mini_app_url', { appId, hash }),
+    searchCollections: (query: string, offset = 0) =>
+      invoke('vk_search_collections', { query, offset }),
+    openExternalUrl: async (url: string) => {
+      await invoke('open_external_url', { url });
+    },
     getSimilarTracks: (targetAudioKey: string) =>
       invoke('vk_similar_tracks', { targetAudioKey }),
     getWaveTracks: (config: WaveConfig, excludeKeys: string[] = []) =>

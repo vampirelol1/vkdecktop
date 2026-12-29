@@ -1,5 +1,5 @@
-export type VkApiDomain = 'api.vk.com' | 'api.vk.ru';
 export type VkClientProfile = 'kate' | 'vk_android';
+export type PlayerBarStyle = 'classic' | 'capsule';
 
 export interface DiscordRpcSettings {
   enabled: boolean;
@@ -25,7 +25,6 @@ export type LyricsAlign = 'left' | 'center';
 export type FocusLayout = 'classic' | 'cinema';
 
 export interface AppSettings {
-  apiDomain: VkApiDomain;
   activeTheme: string;
   accentColor: string;
   customCss: string;
@@ -51,6 +50,7 @@ export interface AppSettings {
   cinemaBeatGlow: boolean;
   autoplaySimilar: boolean;
   autoCheckUpdates: boolean;
+  playerBarStyle?: PlayerBarStyle;
   equalizer: EqSettings;
   discordRpc: DiscordRpcSettings;
 }
@@ -146,6 +146,9 @@ export interface VkTrack {
   album?: VkAlbumRef;
   duration: number;
   coverUrl: string;
+  thumbUrl?: string;
+  date?: number;
+  year?: number;
   url: string;
   accessKey?: string;
   lyricsId?: number;
@@ -156,12 +159,65 @@ export interface VkTrack {
   localPath?: string;
   fileSizeBytes?: number;
   isRadio?: boolean;
+  isExplicit?: boolean;
+}
+
+export interface VkArtistBanner {
+  id: number;
+  title: string;
+  text: string;
+  imageUrl: string;
+  actionUrl: string;
+  appId?: number;
+  hash?: string;
+}
+
+export interface VkArtistOfficialLink {
+  title: string;
+  subtitle: string;
+  url: string;
+  photoUrl: string;
+}
+
+export interface VkArtistSimilar {
+  id?: string;
+  domain?: string;
+  name: string;
+  photoUrl: string;
+}
+
+export interface VkMiniAppUrlResult {
+  ok: boolean;
+  url?: string;
+  fallbackUrl?: string;
+  error?: string;
+}
+
+export interface VkSearchCollectionsResult {
+  albums: VkPlaylist[];
+  playlists: VkPlaylist[];
+  error?: string;
 }
 
 export interface VkArtistProfile {
   id?: string;
+  domain?: string;
   name: string;
   photoUrl: string;
+  bannerUrl?: string;
+  bio?: string;
+  isFollowed?: boolean;
+  canFollow?: boolean;
+  banners?: VkArtistBanner[];
+  popularSectionId?: string;
+  releasesSectionId?: string;
+  featuredReleases?: VkPlaylist[];
+  featuredSectionId?: string;
+  inPlaylists?: VkPlaylist[];
+  inPlaylistsSectionId?: string;
+  officialLinks?: VkArtistOfficialLink[];
+  videos?: VkVideoClip[];
+  similarArtists?: VkArtistSimilar[];
   tracks: VkTrack[];
   albums: VkPlaylist[];
   relatedArtists: string[];
@@ -195,11 +251,13 @@ export interface VkPlaylist {
   subtitle?: string;
   authorName: string;
   coverUrl: string;
+  thumbUrl?: string;
   totalCount: number;
   mainColor?: string;
   canEdit?: boolean;
   year?: number;
   albumType?: string;
+  isExplicit?: boolean;
 }
 
 export interface VkCatalogSectionMeta {
@@ -478,6 +536,10 @@ export interface ShellApi {
   getRecommendations: (offset?: number) => Promise<VkSectionResult>;
   getPopular: (offset?: number) => Promise<VkSectionResult>;
   getArtistProfile: (name: string, artistId?: string) => Promise<VkArtistProfile>;
+  followArtist: (artistId: string, follow: boolean) => Promise<{ ok: boolean; error?: string }>;
+  getMiniAppUrl: (appId: number, hash?: string) => Promise<VkMiniAppUrlResult>;
+  searchCollections: (query: string, offset?: number) => Promise<VkSearchCollectionsResult>;
+  openExternalUrl: (url: string) => Promise<void>;
   getSimilarTracks: (targetAudioKey: string) => Promise<VkSectionResult>;
   getWaveTracks: (config: WaveConfig, excludeKeys?: string[]) => Promise<VkSectionResult>;
   getCatalog: (sectionId?: string) => Promise<VkCatalogResult>;

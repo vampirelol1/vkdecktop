@@ -208,6 +208,8 @@ export function CinemaMode({
   const videoHlsRef = useRef<Hls | null>(null);
   const seekBarRef = useRef<HTMLDivElement | null>(null);
   const idleTimerRef = useRef<number | null>(null);
+  const controlsHoveredRef = useRef(false);
+  const scrubActiveRef = useRef(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
   const [clips, setClips] = useState<VkVideoClip[]>([]);
@@ -289,13 +291,15 @@ export function CinemaMode({
     };
   }, [open, cinemaBeatGlow, isPlaying, getAnalyser]);
 
-  // Auto-hide UI after 3.5s inactivity while playing
+  // Auto-hide UI after 3.5s inactivity while playing (never hide under hovered controls)
   const resetIdle = useCallback(() => {
     setIsIdle(false);
     if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current);
-    if (!isPlaying) return;
+    if (!isPlaying || controlsHoveredRef.current || scrubActiveRef.current) return;
     idleTimerRef.current = window.setTimeout(() => {
-      setIsIdle(true);
+      if (!controlsHoveredRef.current && !scrubActiveRef.current) {
+        setIsIdle(true);
+      }
     }, 3500);
   }, [isPlaying]);
 
@@ -528,6 +532,9 @@ export function CinemaMode({
     if (duration <= 0 || track.isRadio) return;
     e.preventDefault();
     dragCleanupRef.current?.();
+    scrubActiveRef.current = true;
+    setIsIdle(false);
+    if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current);
     setScrubRatio(ratioFromClientX(e.clientX));
     const onMove = (ev: globalThis.PointerEvent) => setScrubRatio(ratioFromClientX(ev.clientX));
     const cleanup = () => {
@@ -535,6 +542,8 @@ export function CinemaMode({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       dragCleanupRef.current = null;
+      scrubActiveRef.current = false;
+      resetIdle();
     };
     const onUp = (ev: globalThis.PointerEvent) => {
       const r = ratioFromClientX(ev.clientX);
@@ -609,7 +618,18 @@ export function CinemaMode({
       <div className="cinema-scrim" aria-hidden="true" />
 
       {/* Top Controls (auto-hide on idle) */}
-      <div className="cinema-top-bar">
+      <div
+        className="cinema-top-bar"
+        onMouseEnter={() => {
+          controlsHoveredRef.current = true;
+          setIsIdle(false);
+          if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current);
+        }}
+        onMouseLeave={() => {
+          controlsHoveredRef.current = false;
+          resetIdle();
+        }}
+      >
         <div className="cinema-top-right">
           <div className="focus-layout-switch" role="group" aria-label="Вид полноэкранного плеера">
             <button
@@ -662,7 +682,19 @@ export function CinemaMode({
 
       {/* Layer 4: Bottom-Left Glass Mini-Queue (draggable reorder) */}
       {miniQueueItems.length > 0 && (
-        <div className="cinema-mini-queue" aria-label="Ближайшие треки">
+        <div
+          className="cinema-mini-queue"
+          aria-label="Ближайшие треки"
+          onMouseEnter={() => {
+            controlsHoveredRef.current = true;
+            setIsIdle(false);
+            if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current);
+          }}
+          onMouseLeave={() => {
+            controlsHoveredRef.current = false;
+            resetIdle();
+          }}
+        >
           {miniQueueItems.map(({ track: qt, absIdx, isCurrent, offset }) => (
             <div
               key={`${qt.key}-cq-${absIdx}`}
@@ -712,7 +744,18 @@ export function CinemaMode({
       )}
 
       {/* Layer 5: Bottom-Center Floating Glass Player Capsule */}
-      <div className="cinema-player-pill">
+      <div
+        className="cinema-player-pill"
+        onMouseEnter={() => {
+          controlsHoveredRef.current = true;
+          setIsIdle(false);
+          if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current);
+        }}
+        onMouseLeave={() => {
+          controlsHoveredRef.current = false;
+          resetIdle();
+        }}
+      >
         <div className="cinema-pill-track">
           {track.coverUrl ? (
             <img className="cinema-pill-cover" src={track.coverUrl} alt="" />

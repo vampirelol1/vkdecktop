@@ -35,8 +35,8 @@ use crate::types::{
     DiscordStatus, DownloadResult, FckCensorSettingsPatch, FckCensorState, ImportFilesResult,
     LoginRequest, LoginResult, ManualOverride, ProxyConfig, QrPollResult, QrSession, ReportResult,
     ResolvedAudio, SettingsPatch, SimpleOpResult, ThemeInfo, TrackState, VkArtistProfile,
-    VkArtistSummary, VkCatalogResult, VkLyricsResult, VkMixSettingsResult, VkSectionResult,
-    VkTrack, VkVideoSearchResult, WaveConfig,
+    VkArtistSummary, VkCatalogResult, VkLyricsResult, VkMiniAppUrlResult, VkMixSettingsResult,
+    VkSearchCollectionsResult, VkSectionResult, VkTrack, VkVideoSearchResult, WaveConfig,
 };
 use crate::vk_api::VkApiClient;
 use crate::window_state::WindowStateManager;
@@ -236,6 +236,52 @@ async fn vk_artist_profile(
     artist_id: Option<String>,
 ) -> Result<VkArtistProfile, String> {
     Ok(state.vk.get_artist_profile(&name, artist_id.as_deref()).await)
+}
+
+#[tauri::command]
+async fn vk_follow_artist(
+    state: State<'_, AppState>,
+    artist_id: String,
+    follow: bool,
+) -> Result<SimpleOpResult, String> {
+    match state.vk.follow_artist(&artist_id, follow).await {
+        Ok(()) => Ok(SimpleOpResult {
+            ok: true,
+            audio_id: None,
+            error: None,
+        }),
+        Err(e) => Ok(SimpleOpResult {
+            ok: false,
+            audio_id: None,
+            error: Some(e),
+        }),
+    }
+}
+
+#[tauri::command]
+async fn vk_mini_app_url(
+    state: State<'_, AppState>,
+    app_id: i64,
+    hash: Option<String>,
+) -> Result<VkMiniAppUrlResult, String> {
+    Ok(state.vk.get_mini_app_url(app_id, hash.as_deref()).await)
+}
+
+#[tauri::command]
+async fn vk_search_collections(
+    state: State<'_, AppState>,
+    query: String,
+    offset: Option<i64>,
+) -> Result<VkSearchCollectionsResult, String> {
+    Ok(state.vk.search_collections(&query, offset.unwrap_or(0)).await)
+}
+
+#[tauri::command]
+fn open_external_url(app: AppHandle, url: String) {
+    let trimmed = url.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        let _ = app.opener().open_url(trimmed, None::<&str>);
+    }
 }
 
 #[tauri::command]
@@ -784,9 +830,6 @@ fn apply_windows_autostart(_enabled: bool, _start_minimized: bool) {}
 fn settings_update(app: AppHandle, state: State<'_, AppState>, patch: SettingsPatch) -> AppSettings {
     let (prev, next) = state.settings.update(patch);
     let _ = app.emit("settings:changed", &next);
-    if next.api_domain != prev.api_domain {
-        state.vk.set_api_domain(next.api_domain.clone());
-    }
     if next.autostart != prev.autostart || next.start_minimized != prev.start_minimized {
         apply_windows_autostart(next.autostart, next.start_minimized);
     }
@@ -993,7 +1036,6 @@ fn main() {
 
             let vk = Arc::new(VkApiClient::new(
                 &app_data_dir,
-                initial_settings.api_domain.clone(),
                 Arc::clone(&matcher),
                 Arc::clone(&fck),
                 proxy_clone.clone(),
@@ -1149,6 +1191,10 @@ fn main() {
             vk_recoms,
             vk_popular,
             vk_artist_profile,
+            vk_follow_artist,
+            vk_mini_app_url,
+            vk_search_collections,
+            open_external_url,
             vk_similar_tracks,
             vk_wave_tracks,
             vk_catalog,

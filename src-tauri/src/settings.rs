@@ -69,9 +69,6 @@ impl SettingsStore {
         let mut guard = self.settings.write().unwrap_or_else(|e| e.into_inner());
         let prev = guard.clone();
 
-        if let Some(v) = patch.api_domain {
-            guard.api_domain = v;
-        }
         if let Some(v) = patch.active_theme {
             guard.active_theme = v;
         }
@@ -156,6 +153,12 @@ impl SettingsStore {
         }
         if let Some(v) = patch.auto_check_updates {
             guard.auto_check_updates = v;
+        }
+        if let Some(v) = patch.player_bar_style {
+            guard.player_bar_style = match v.as_str() {
+                "capsule" => "capsule".to_string(),
+                _ => "classic".to_string(),
+            };
         }
         if let Some(eq_p) = patch.equalizer {
             if let Some(v) = eq_p.enabled {

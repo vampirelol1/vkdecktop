@@ -14,7 +14,6 @@ export const EQ_PRESETS: Record<string, { label: string; gains: number[] }> = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  apiDomain: 'api.vk.com',
   activeTheme: 'vkx-dark',
   accentColor: '#3f8ae0',
   customCss: '',
@@ -40,6 +39,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   cinemaBeatGlow: true,
   autoplaySimilar: true,
   autoCheckUpdates: true,
+  playerBarStyle: 'classic',
   equalizer: {
     enabled: false,
     preset: 'flat',

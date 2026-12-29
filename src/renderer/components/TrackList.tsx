@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { CustomPlaylist, VkPlaylist, VkTrack } from '../../shared/types';
+import { ArtistLinks } from './ArtistLinks';
 import {
   IconCheck,
   IconClose,
@@ -47,7 +48,7 @@ function formatDuration(sec: number): string {
   return `${m}:${s < 10 ? '0' : ''}${s}`;
 }
 
-export function TrackList({
+export const TrackList = memo(function TrackList({
   tracks,
   currentKey,
   isPlaying,
@@ -134,7 +135,8 @@ export function TrackList({
           mode === 'library' ||
           Boolean(isTrackInLibrary ? isTrackInLibrary(track) : libraryKeys?.has(track.key));
         const isDownloading = Boolean(downloadingKeys?.has(track.key));
-        const showCover = Boolean(track.coverUrl && !brokenCovers.has(track.coverUrl));
+        const imgUrl = track.thumbUrl || track.coverUrl;
+        const showCover = Boolean(imgUrl && !brokenCovers.has(imgUrl));
         const rowStyle = idx < 18 ? ({ '--row-i': idx } as CSSProperties) : undefined;
         return (
           <div
@@ -206,13 +208,14 @@ export function TrackList({
               {showCover ? (
                 <img
                   className="tr-cover"
-                  src={track.coverUrl}
+                  src={imgUrl}
                   alt=""
                   loading="lazy"
+                  decoding="async"
                   onError={() =>
                     setBrokenCovers((prev) => {
                       const next = new Set(prev);
-                      next.add(track.coverUrl);
+                      next.add(imgUrl);
                       return next;
                     })
                   }
@@ -231,6 +234,9 @@ export function TrackList({
                   {track.title}
                   {track.subtitle ? <span className="tr-subtitle"> ({track.subtitle})</span> : null}
                 </span>
+                {track.isExplicit && (
+                  <span className="explicit-badge" title="Ненормативная лексика">E</span>
+                )}
                 {markReplaced && track.isReplaced && (
                   <span className="replaced-pill" title="Подменён FckCensor VK">⇄</span>
                 )}
@@ -240,37 +246,12 @@ export function TrackList({
               </div>
               <div className="tr-artist">
                 {onArtistClick ? (
-                  track.artists && track.artists.length > 0 ? (
-                    track.artists.map((a, ai) => (
-                      <span key={`${a.name}-${ai}`}>
-                        {ai > 0 && <span className="tr-artist-sep">, </span>}
-                        <button
-                          className="tr-artist-link"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onArtistClick(a.name, a.id);
-                          }}
-                        >
-                          {a.name}
-                        </button>
-                      </span>
-                    ))
-                  ) : (
-                    track.artist.split(/\s*,\s*/).map((name, ai) => (
-                      <span key={`${name}-${ai}`}>
-                        {ai > 0 && <span className="tr-artist-sep">, </span>}
-                        <button
-                          className="tr-artist-link"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onArtistClick(name.trim());
-                          }}
-                        >
-                          {name.trim()}
-                        </button>
-                      </span>
-                    ))
-                  )
+                  <ArtistLinks
+                    track={track}
+                    linkClassName="tr-artist-link"
+                    sepClassName="tr-artist-sep"
+                    onArtistClick={onArtistClick}
+                  />
                 ) : (
                   track.artist
                 )}
@@ -440,4 +421,4 @@ export function TrackList({
       )}
     </div>
   );
-}
+});

@@ -33,7 +33,7 @@ pub fn built_in_themes() -> Vec<ThemeInfo> {
         ThemeInfo {
             id: "vkx-aurora".to_string(),
             name: "Vexa Aurora".to_string(),
-            description: "Живое северное сияние и неоновое стекло".to_string(),
+            description: "Глубокий фиолетово-тёмный градиент".to_string(),
             built_in: true,
             preview_colors: ["#090814".into(), "#181430".into(), "#9f6bff".into()],
             css: None,

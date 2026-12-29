@@ -124,63 +124,129 @@ const GENRE_CARDS: Array<{ slug: string; title: string }> = [
   { slug: 'classical', title: 'Классика' },
 ];
 
+const artistAvatarCache = new Map<string, string>();
+
 const MOOD_CARDS: Array<{
   id: string;
   title: string;
   gradient: string;
+  glyph: 'snow' | 'balloon' | 'sun' | 'flame' | 'drop' | 'wave' | 'dumbbell' | 'coffee' | 'heart' | 'briefcase' | 'moon' | 'spark';
   vibe?: string;
   lang?: string;
   waveMood?: WaveConfig['mood'];
 }> = [
-  {
-    id: 'holiday',
-    title: 'Новый год',
-    gradient: 'linear-gradient(125deg, #2b86f6 0%, #56b2ff 100%)',
-    waveMood: 'holiday',
-  },
-  {
-    id: 'happy',
-    title: 'Радостно',
-    gradient: 'linear-gradient(125deg, #f4b63f 0%, #ffd56b 100%)',
-    vibe: 'happy',
-  },
-  {
-    id: 'sad',
-    title: 'Грустно',
-    gradient: 'linear-gradient(125deg, #1b8ce8 0%, #5cc0ff 100%)',
-    vibe: 'sad',
-  },
-  {
-    id: 'party',
-    title: 'Вечеринка',
-    gradient: 'linear-gradient(125deg, #e142a2 0%, #ff7ec7 100%)',
-    waveMood: 'party',
-  },
-  {
-    id: 'active',
-    title: 'Активно',
-    gradient: 'linear-gradient(125deg, #eb6a26 0%, #ff9d42 100%)',
-    vibe: 'active',
-  },
-  {
-    id: 'calm',
-    title: 'Спокойно',
-    gradient: 'linear-gradient(125deg, #9863dc 0%, #c69bff 100%)',
-    vibe: 'calm',
-  },
-  {
-    id: 'love',
-    title: 'Любовь',
-    gradient: 'linear-gradient(125deg, #ec3f7d 0%, #ff7ea9 100%)',
-    vibe: 'love',
-  },
-  {
-    id: 'instrumental',
-    title: 'Без слов',
-    gradient: 'linear-gradient(125deg, #0d9488 0%, #2dd4bf 100%)',
-    lang: 'instrumental',
-  },
+  { id: 'holiday', title: 'Новый год', gradient: 'linear-gradient(120deg, #4b8ff8 0%, #6cb8ff 100%)', glyph: 'snow', waveMood: 'holiday' },
+  { id: 'party', title: 'Вечеринка', gradient: 'linear-gradient(120deg, #ec44a4 0%, #ff7ec7 100%)', glyph: 'balloon', waveMood: 'party' },
+  { id: 'happy', title: 'Радостно', gradient: 'linear-gradient(120deg, #f5b93a 0%, #ffd96a 100%)', glyph: 'sun', vibe: 'happy' },
+  { id: 'active', title: 'Активно', gradient: 'linear-gradient(120deg, #f26d21 0%, #ff9d42 100%)', glyph: 'flame', vibe: 'active' },
+  { id: 'sad', title: 'Грустно', gradient: 'linear-gradient(120deg, #0b8cf6 0%, #3ab5ff 100%)', glyph: 'drop', vibe: 'sad' },
+  { id: 'calm', title: 'Спокойно', gradient: 'linear-gradient(120deg, #a875e6 0%, #cc9eff 100%)', glyph: 'wave', vibe: 'calm' },
+  { id: 'workout', title: 'Тренировка', gradient: 'linear-gradient(120deg, #e52d36 0%, #ff5a60 100%)', glyph: 'dumbbell', vibe: 'active' },
+  { id: 'morning', title: 'Утро', gradient: 'linear-gradient(120deg, #f28c5c 0%, #ffb488 100%)', glyph: 'coffee', vibe: 'happy' },
+  { id: 'love', title: 'Любовь', gradient: 'linear-gradient(120deg, #f26ea9 0%, #ffa0ca 100%)', glyph: 'heart', vibe: 'love' },
+  { id: 'work', title: 'Работа', gradient: 'linear-gradient(120deg, #4b74f5 0%, #7a9cff 100%)', glyph: 'briefcase', vibe: 'calm' },
+  { id: 'sleep', title: 'Сон', gradient: 'linear-gradient(120deg, #0e4a87 0%, #1d6ab3 100%)', glyph: 'moon', vibe: 'calm' },
+  { id: 'evening', title: 'Вечер', gradient: 'linear-gradient(120deg, #744ce6 0%, #9b77ff 100%)', glyph: 'spark', vibe: 'calm' },
 ];
+
+function MoodGlyph({ kind }: { kind: (typeof MOOD_CARDS)[number]['glyph'] }) {
+  const props = {
+    viewBox: '0 0 64 64',
+    className: 'vk-mood-art',
+    'aria-hidden': true as const,
+  };
+  switch (kind) {
+    case 'snow':
+      return <svg {...props}><g fill="rgba(255,255,255,0.28)"><circle cx="32" cy="32" r="24" /><path d="M32 8v48M8 32h48M16 16l32 32M48 16L16 48" stroke="rgba(255,255,255,0.6)" strokeWidth="6" strokeLinecap="round" /></g></svg>;
+    case 'balloon':
+      return <svg {...props}><ellipse cx="34" cy="28" rx="18" ry="22" fill="rgba(255,255,255,0.34)" /><path d="M34 50c-3 6 4 9 1 13" stroke="rgba(255,255,255,0.5)" strokeWidth="3" fill="none" strokeLinecap="round" /></svg>;
+    case 'sun':
+      return <svg {...props}><circle cx="34" cy="34" r="16" fill="rgba(255,140,0,0.45)" /><path d="M34 8v10M34 50v10M8 34h10M50 34h10M16 16l7 7M45 45l7 7M52 16l-7 7M23 45l-7 7" stroke="rgba(255,120,0,0.5)" strokeWidth="6" strokeLinecap="round" /></svg>;
+    case 'flame':
+      return <svg {...props}><path d="M34 6c8 12 18 19 18 32a18 18 0 0 1-36 0c0-8 5-14 9-19 0 5 3 8 6 9-1-8 1-16 3-22z" fill="rgba(200,50,10,0.42)" /></svg>;
+    case 'drop':
+      return <svg {...props}><path d="M34 8c12 16 18 24 18 34a18 18 0 0 1-36 0c0-10 6-18 18-34z" fill="rgba(0,45,180,0.4)" /></svg>;
+    case 'wave':
+      return <svg {...props}><path d="M8 36c6-18 14-18 20 0s14 18 20 0 8-12 12-10" stroke="rgba(255,255,255,0.4)" strokeWidth="10" fill="none" strokeLinecap="round" /></svg>;
+    case 'dumbbell':
+      return <svg {...props}><g fill="rgba(120,0,10,0.42)"><rect x="10" y="20" width="10" height="24" rx="4" /><rect x="44" y="20" width="10" height="24" rx="4" /><rect x="20" y="28" width="24" height="8" rx="3" /></g></svg>;
+    case 'coffee':
+      return <svg {...props}><rect x="14" y="22" width="30" height="28" rx="10" fill="rgba(200,70,0,0.36)" /><path d="M44 27h4a7 7 0 0 1 0 14h-4" stroke="rgba(200,70,0,0.4)" strokeWidth="5" fill="none" /></svg>;
+    case 'heart':
+      return <svg {...props}><path d="M32 54C16 42 8 33 8 22a13 13 0 0 1 24-7 13 13 0 0 1 24 7c0 11-8 20-24 32z" fill="rgba(255,255,255,0.36)" /></svg>;
+    case 'briefcase':
+      return <svg {...props}><rect x="10" y="22" width="44" height="30" rx="8" fill="rgba(255,255,255,0.3)" /><rect x="22" y="12" width="20" height="12" rx="4" stroke="rgba(255,255,255,0.42)" strokeWidth="5" fill="none" /></svg>;
+    case 'moon':
+      return <svg {...props}><path d="M42 12a22 22 0 1 0 10 38 18 18 0 0 1-10-38z" fill="rgba(140,210,255,0.4)" /></svg>;
+    default:
+      return <svg {...props}><path d="M32 8l6 18 18 6-18 6-6 18-6-18-18-6 18-6 6-18z" fill="rgba(255,255,255,0.32)" /></svg>;
+  }
+}
+
+function SmartCarousel({
+  children,
+  scrollRef: externalRef,
+  className = '',
+  step = 460,
+}: {
+  children: React.ReactNode;
+  scrollRef?: React.RefObject<HTMLDivElement | null>;
+  className?: string;
+  step?: number;
+}) {
+  const internalRef = useRef<HTMLDivElement | null>(null);
+  const ref = externalRef ?? internalRef;
+  const [canLeft, setCanLeft] = useState(false);
+  const [canRight, setCanRight] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const update = () => {
+      setCanLeft(el.scrollLeft > 2);
+      setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 2);
+    };
+    update();
+    el.addEventListener('scroll', update, { passive: true });
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    const t = window.setTimeout(update, 220);
+    return () => {
+      el.removeEventListener('scroll', update);
+      ro.disconnect();
+      window.clearTimeout(t);
+    };
+  }, [ref, children]);
+
+  return (
+    <div className="vk-algo-carousel-wrap">
+      {canLeft && (
+        <button
+          type="button"
+          className="vk-carousel-nav prev"
+          aria-label="Назад"
+          onClick={() => ref.current?.scrollBy({ left: -step, behavior: 'smooth' })}
+        >
+          <IconChevronLeft size={18} />
+        </button>
+      )}
+      <div className={`vk-algo-carousel ${className}`} ref={ref}>
+        {children}
+      </div>
+      {canRight && (
+        <button
+          type="button"
+          className="vk-carousel-nav next"
+          aria-label="Вперёд"
+          onClick={() => ref.current?.scrollBy({ left: step, behavior: 'smooth' })}
+        >
+          <IconChevronRight size={18} />
+        </button>
+      )}
+    </div>
+  );
+}
 
 function fmtDur(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00';
@@ -491,8 +557,47 @@ export function HomePage({
       names.forEach((n, ni) => bump(n, refs[ni]?.id, 1, t.coverUrl, names));
     });
 
-    return [...scoreMap.values()].sort((a, b) => b.score - a.score).slice(0, 4);
+    return [...scoreMap.values()].sort((a, b) => b.score - a.score).slice(0, 8);
   }, [stats.artists, history, myTracks]);
+
+  const [artistAvatars, setArtistAvatars] = useState<Record<string, string>>(() => {
+    const out: Record<string, string> = {};
+    for (const [k, v] of artistAvatarCache.entries()) out[k] = v;
+    return out;
+  });
+
+  useEffect(() => {
+    if (homeTab !== 'main' || topArtistMixes.length === 0) return;
+    const missing = topArtistMixes.filter((a) => !artistAvatarCache.has(a.name.toLowerCase()));
+    if (missing.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      missing.slice(0, 8).map(async (a) => {
+        const key = a.name.toLowerCase();
+        try {
+          const list = await window.vkDesktop.searchArtists(a.name);
+          const hit = list.find((x) => x.name.toLowerCase() === key) ?? list[0];
+          const url = hit?.photoUrl || '';
+          artistAvatarCache.set(key, url);
+          return [key, url] as const;
+        } catch {
+          return [key, ''] as const;
+        }
+      })
+    ).then((pairs) => {
+      if (cancelled) return;
+      setArtistAvatars((prev) => {
+        const next = { ...prev };
+        for (const [k, v] of pairs) {
+          if (v) next[k] = v;
+        }
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [homeTab, topArtistMixes]);
 
   const renderTrackRow = (t: VkTrack, list: VkTrack[], idx: number, rank?: number) => {
     const isCur = currentTrack?.key === t.key;
@@ -512,7 +617,7 @@ export function HomePage({
         {rank !== undefined && <span className="chart-rank">{rank}</span>}
         <div className="similar-cover-wrap">
           {t.coverUrl ? (
-            <img src={t.coverUrl} alt="" />
+            <img src={t.thumbUrl || t.coverUrl} alt="" loading="lazy" decoding="async" />
           ) : (
             <div className="tr-cover-empty"><IconMusic size={15} /></div>
           )}
@@ -639,91 +744,102 @@ export function HomePage({
   );
 
   const renderMoodsBlock = () => (
-    <section className="home-block" key="vk-moods-section">
+    <section className="home-block vk-moods-panel" key="vk-moods-section">
       <div className="home-block-head">
         <h2>Настроения и занятия</h2>
       </div>
-      <div className="mood-grid">
-        {MOOD_CARDS.map((m) => (
-          <button
-            key={m.id}
-            className={`mood-card ${activeSubmixTitle === m.title ? 'active' : ''}`}
-            style={{ background: m.gradient }}
-            disabled={waveLoading}
-            onClick={() => {
-              if (m.vibe) {
-                onStartMix({ vibes: [m.vibe] }, m.title);
-              } else if (m.lang) {
-                onStartMix({ langs: [m.lang] }, m.title);
-              } else if (m.waveMood) {
-                onStartWavePreset(
-                  { mood: m.waveMood, familiarity: 'any', language: 'any', label: m.title },
-                  m.title
-                );
-              }
-            }}
-          >
-            <IconPlay size={15} />
-            <span>{m.title}</span>
-          </button>
-        ))}
-      </div>
+      <SmartCarousel className="vk-moods-carousel" step={500}>
+        <div className="vk-moods-2row">
+          {MOOD_CARDS.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              className={`vk-mood-card ${activeSubmixTitle === m.title ? 'active' : ''}`}
+              style={{ background: m.gradient }}
+              disabled={waveLoading}
+              onClick={() => {
+                if (m.vibe) {
+                  onStartMix({ vibes: [m.vibe] }, m.title);
+                } else if (m.lang) {
+                  onStartMix({ langs: [m.lang] }, m.title);
+                } else if (m.waveMood) {
+                  onStartWavePreset(
+                    { mood: m.waveMood, familiarity: 'any', language: 'any', label: m.title },
+                    m.title
+                  );
+                }
+              }}
+            >
+              <span className="vk-mood-title">{m.title}</span>
+              <MoodGlyph kind={m.glyph} />
+              <span className="vk-mood-play" aria-hidden="true">
+                <IconPlay size={14} />
+              </span>
+            </button>
+          ))}
+        </div>
+      </SmartCarousel>
     </section>
   );
 
   const renderArtistMixBlock = () => {
     if (topArtistMixes.length === 0) return null;
     return (
-      <section className="home-block" key="vk-artist-mix-section">
+      <section className="home-block vk-artist-mix-panel" key="vk-artist-mix-section">
         <div className="home-block-head">
           <h2>Микс по артистам</h2>
         </div>
-        <div className="artist-mix-grid">
-          {topArtistMixes.map((a) => (
-            <div
-              key={a.name}
-              className="artist-mix-card vk-cobalt-card"
-              role="button"
-              tabIndex={0}
-              onKeyDown={onCardKey(() =>
-                onStartWavePreset(
-                  { mood: 'any', familiarity: 'any', language: 'any', seedArtist: a.name, label: `Микс: ${a.name}` },
-                  `В стиле ${a.name}`
-                )
-              )}
-              onClick={() =>
-                onStartWavePreset(
-                  { mood: 'any', familiarity: 'any', language: 'any', seedArtist: a.name, label: `Микс: ${a.name}` },
-                  `В стиле ${a.name}`
-                )
-              }
-            >
-              <div className="artist-mix-top">
-                <div className="artist-mix-name">{a.name}</div>
-                <button
-                  className="artist-mix-profile-btn"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenArtist(a.name, a.id);
-                  }}
+        <SmartCarousel className="vk-amix-carousel" step={460}>
+          <div className="vk-amix-row">
+            {topArtistMixes.map((a) => {
+              const realPhoto = artistAvatars[a.name.toLowerCase()] || a.coverUrl;
+              return (
+                <div
+                  key={a.name}
+                  className="vk-amix-card"
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={onCardKey(() =>
+                    onStartWavePreset(
+                      { mood: 'any', familiarity: 'any', language: 'any', seedArtist: a.name, label: `Микс: ${a.name}` },
+                      `В стиле ${a.name}`
+                    )
+                  )}
+                  onClick={() =>
+                    onStartWavePreset(
+                      { mood: 'any', familiarity: 'any', language: 'any', seedArtist: a.name, label: `Микс: ${a.name}` },
+                      `В стиле ${a.name}`
+                    )
+                  }
                 >
-                  Профиль
-                </button>
-              </div>
-              <div className="artist-mix-sub">
-                {a.companions.length > 0 ? a.companions.join(', ') : 'Похожие исполнители'}
-              </div>
-              <div className="artist-mix-bottom">
-                {a.coverUrl ? (
-                  <img className="artist-mix-avatar" src={a.coverUrl} alt="" />
-                ) : (
-                  <span className="artist-mix-avatar fallback">{a.name.slice(0, 1)}</span>
-                )}
-                <span className="algo-play-btn sm"><IconPlay size={14} /></span>
-              </div>
-            </div>
-          ))}
-        </div>
+                  <div className="vk-amix-ribs" aria-hidden="true" />
+                  <div className="vk-amix-head">
+                    <button
+                      type="button"
+                      className="vk-amix-name"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenArtist(a.name, a.id);
+                      }}
+                    >
+                      {a.name}
+                    </button>
+                    <div className="vk-amix-sub">
+                      {a.companions.length > 0 ? `${a.companions.join(', ')}...` : 'Похожие исполнители'}
+                    </div>
+                  </div>
+                  <div className="vk-amix-photo-wrap">
+                    {realPhoto ? (
+                      <img className="vk-amix-photo" src={realPhoto} alt={a.name} loading="lazy" decoding="async" />
+                    ) : (
+                      <span className="vk-amix-photo fallback">{a.name.slice(0, 1).toUpperCase()}</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </SmartCarousel>
       </section>
     );
   };
@@ -733,9 +849,6 @@ export function HomePage({
 
     // 1. "Собрано алгоритмами" (Плейлист дня 1..5 carousel matching VK Music screenshot #1)
     if (blk.dataType === 'playlists' && blk.layout === 'recomms_slider') {
-      const scrollAlgo = (delta: number) => {
-        algoCarouselRef.current?.scrollBy({ left: delta, behavior: 'smooth' });
-      };
       return (
         <Fragment key={`${blk.id}-${idx}`}>
           <section className="home-block vk-algo-panel">
@@ -749,63 +862,52 @@ export function HomePage({
                 <IconChevronRight size={14} />
               </button>
             </div>
-            <div className="vk-algo-carousel-wrap">
-              <button
-                type="button"
-                className="vk-carousel-nav prev"
-                aria-label="Назад"
-                onClick={() => scrollAlgo(-460)}
-              >
-                <IconChevronLeft size={18} />
-              </button>
-              <div className="vk-algo-carousel" ref={algoCarouselRef}>
-                {blk.playlists.map((pl) => {
-                  const bgColor = pl.mainColor || '#0077ff';
-                  const isPlPlaying = playingPlaylistKey === pl.key && isPlaying;
-                  return (
-                    <div
-                      key={pl.key}
-                      className={`vk-algo-card ${isPlPlaying ? 'is-playing' : ''}`}
-                      style={{ background: `linear-gradient(135deg, ${bgColor}, #1e293b)` }}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={onCardKey(() => onOpenPlaylist(pl))}
-                      onClick={() => onOpenPlaylist(pl)}
+            <SmartCarousel scrollRef={algoCarouselRef} step={460}>
+              {blk.playlists.map((pl) => {
+                const bgColor = pl.mainColor || '#0077ff';
+                const isPlPlaying = playingPlaylistKey === pl.key && isPlaying;
+                const isBakedCover = pl.playlistId === -21 && Boolean(pl.coverUrl);
+                return (
+                  <div
+                    key={pl.key}
+                    className={`vk-algo-card ${isPlPlaying ? 'is-playing' : ''}`}
+                    style={{ background: `linear-gradient(135deg, ${bgColor}, #1e293b)` }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={onCardKey(() => onOpenPlaylist(pl))}
+                    onClick={() => onOpenPlaylist(pl)}
+                  >
+                    {pl.coverUrl && (
+                      <img className="vk-algo-bg-img" src={pl.thumbUrl || pl.coverUrl} alt={pl.title} decoding="async" />
+                    )}
+                    {!isBakedCover && (
+                      <>
+                        <div
+                          className="vk-algo-scrim"
+                          style={{
+                            background: `linear-gradient(160deg, ${bgColor}d9 0%, ${bgColor}73 55%, rgba(0,0,0,0.46) 100%)`,
+                          }}
+                        />
+                        <div className="vk-algo-content">
+                          <div className="algo-title">{pl.title}</div>
+                          <div className="algo-sub">{pl.authorName || pl.subtitle || `${pl.totalCount || 0} треков`}</div>
+                        </div>
+                      </>
+                    )}
+                    <button
+                      className={`algo-play-btn ${isPlPlaying ? 'playing' : ''}`}
+                      title={isPlPlaying ? `Пауза «${pl.title}»` : `Слушать «${pl.title}»`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPlayPlaylistNow(pl);
+                      }}
                     >
-                      {pl.coverUrl && <img className="vk-algo-bg-img" src={pl.coverUrl} alt="" />}
-                      <div
-                        className="vk-algo-scrim"
-                        style={{
-                          background: `linear-gradient(160deg, ${bgColor}d9 0%, ${bgColor}73 55%, rgba(0,0,0,0.46) 100%)`,
-                        }}
-                      />
-                      <div className="vk-algo-content">
-                        <div className="algo-title">{pl.title}</div>
-                        <div className="algo-sub">{pl.authorName || pl.subtitle || `${pl.totalCount || 0} треков`}</div>
-                      </div>
-                      <button
-                        className={`algo-play-btn ${isPlPlaying ? 'playing' : ''}`}
-                        title={isPlPlaying ? `Пауза «${pl.title}»` : `Слушать «${pl.title}»`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onPlayPlaylistNow(pl);
-                        }}
-                      >
-                        {isPlPlaying ? <IconPause size={18} /> : <IconPlay size={18} />}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-              <button
-                type="button"
-                className="vk-carousel-nav next"
-                aria-label="Вперёд"
-                onClick={() => scrollAlgo(460)}
-              >
-                <IconChevronRight size={18} />
-              </button>
-            </div>
+                      {isPlPlaying ? <IconPause size={18} /> : <IconPlay size={18} />}
+                    </button>
+                  </div>
+                );
+              })}
+            </SmartCarousel>
           </section>
           {homeTab === 'main' && renderGenresBlock()}
         </Fragment>
@@ -1143,7 +1245,7 @@ export function HomePage({
                 >
                   <div className="vk-pl-cover-wrap">
                     {pl.coverUrl ? (
-                      <img className="pl-cover" src={pl.coverUrl} alt="" />
+                      <img className="pl-cover" src={pl.thumbUrl || pl.coverUrl} alt="" loading="lazy" decoding="async" />
                     ) : (
                       <div className="pl-cover tr-cover-empty"><IconMusic size={34} /></div>
                     )}

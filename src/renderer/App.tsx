@@ -170,7 +170,79 @@ interface Toast {
   text: string;
 }
 
-type SortMode = 'default' | 'title' | 'artist' | 'duration' | 'replaced';
+type SortMode = 'default' | 'date' | 'title' | 'artist' | 'year' | 'replaced';
+
+const SORT_OPTIONS: Array<{ value: SortMode; label: string }> = [
+  { value: 'default', label: 'по умолчанию' },
+  { value: 'date', label: 'по дате добавления' },
+  { value: 'title', label: 'по названию' },
+  { value: 'artist', label: 'по исполнителю' },
+  { value: 'year', label: 'по году' },
+  { value: 'replaced', label: 'только FckCensor ⇄' },
+];
+
+const artistProfileCache = new Map<string, { data: VkArtistProfile; ts: number }>();
+const ARTIST_CACHE_TTL_MS = 5 * 60_000;
+
+function VkSortDropdown({
+  value,
+  onChange,
+}: {
+  value: SortMode;
+  onChange: (next: SortMode) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: globalThis.MouseEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDoc);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDoc);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  const activeLabel = SORT_OPTIONS.find((o) => o.value === value)?.label ?? 'по умолчанию';
+  return (
+    <div className="vk-sort-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        className={`vk-sort-trigger ${open ? 'open' : ''}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span>{activeLabel}</span>
+        <span className="vk-sort-caret" aria-hidden="true">⌄</span>
+      </button>
+      {open && (
+        <div className="vk-sort-menu" role="listbox">
+          {SORT_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              role="option"
+              aria-selected={opt.value === value}
+              className={`vk-sort-opt ${opt.value === value ? 'active' : ''}`}
+              onClick={() => {
+                onChange(opt.value);
+                setOpen(false);
+              }}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 interface ActiveMixSession {
   mixId: string;
@@ -273,6 +345,7 @@ export function App() {
   const [artistProfile, setArtistProfile] = useState<VkArtistProfile | null>(null);
   const [artistLoading, setArtistLoading] = useState(false);
   const [artistStack, setArtistStack] = useState<Array<{ name: string; id?: string }>>([]);
+  const [artistReturnPage, setArtistReturnPage] = useState<AppPage>('home');
 
   // Disliked tracks (persistent exclusion from VK Mix & similar lists)
   const [dislikedKeys, setDislikedKeys] = useState<Set<string>>(() => {
@@ -303,6 +376,10 @@ export function App() {
   const [playlistFilterText, setPlaylistFilterText] = useState('');
   const [playlistSortMode, setPlaylistSortMode] = useState<SortMode>('default');
   const [searchArtists, setSearchArtists] = useState<VkArtistSummary[]>([]);
+  const [searchAlbums, setSearchAlbums] = useState<VkPlaylist[]>([]);
+  const [searchPlaylists, setSearchPlaylists] = useState<VkPlaylist[]>([]);
+  const [searchCollectionsLoading, setSearchCollectionsLoading] = useState(false);
+  const [searchTab, setSearchTab] = useState<'all' | 'tracks' | 'artists' | 'collections'>('all');
 
   // Custom local playlists state
   const [customPlaylists, setCustomPlaylists] = useState<CustomPlaylist[]>(() =>
@@ -324,6 +401,7 @@ export function App() {
   const authEpochRef = useRef(0);
   const seekDragCleanupRef = useRef<(() => void) | null>(null);
   const eqTimerRef = useRef<number | null>(null);
+  const sidebarTimerRef = useRef<number | null>(null);
   const crossfadeTimerRef = useRef<number | null>(null);
   const [prevCoverUrl, setPrevCoverUrl] = useState<string | null>(null);
   const activeCoverRef = useRef<string>('');
@@ -1211,12 +1289,17 @@ export function App() {
       submittedSearchQueryRef.current = '';
       setSearchResults([]);
       setSearchArtists([]);
+      setSearchAlbums([]);
+      setSearchPlaylists([]);
+      setSearchCollectionsLoading(false);
+      setSearchTab('all');
       setSearchOffset(0);
       setSearchHasMore(false);
       setSearchLoading(false);
       setActiveArtist(null);
       setArtistProfile(null);
       setArtistStack([]);
+      setArtistReturnPage('home');
       setActiveMixSession(null);
       activeMixRef.current = null;
       setMixCategories([]);
@@ -1255,12 +1338,14 @@ export function App() {
     }
     if (playlistSortMode === 'replaced') {
       list = list.filter((t) => t.isReplaced);
+    } else if (playlistSortMode === 'date') {
+      list = [...list].sort((a, b) => (b.date ?? 0) - (a.date ?? 0));
     } else if (playlistSortMode === 'title') {
       list = [...list].sort((a, b) => a.title.localeCompare(b.title, 'ru'));
     } else if (playlistSortMode === 'artist') {
       list = [...list].sort((a, b) => a.artist.localeCompare(b.artist, 'ru'));
-    } else if (playlistSortMode === 'duration') {
-      list = [...list].sort((a, b) => b.duration - a.duration);
+    } else if (playlistSortMode === 'year') {
+      list = [...list].sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
     }
     return list;
   }, [playlistTracks, playlistFilterText, playlistSortMode]);
@@ -1285,12 +1370,14 @@ export function App() {
     }
     if (sortMode === 'replaced') {
       list = list.filter((t) => t.isReplaced);
+    } else if (sortMode === 'date') {
+      list = [...list].sort((a, b) => (b.date ?? 0) - (a.date ?? 0));
     } else if (sortMode === 'title') {
       list = [...list].sort((a, b) => a.title.localeCompare(b.title, 'ru'));
     } else if (sortMode === 'artist') {
       list = [...list].sort((a, b) => a.artist.localeCompare(b.artist, 'ru'));
-    } else if (sortMode === 'duration') {
-      list = [...list].sort((a, b) => b.duration - a.duration);
+    } else if (sortMode === 'year') {
+      list = [...list].sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
     }
     return list;
   }, [myTracks, filterText, sortMode]);
@@ -1592,11 +1679,28 @@ export function App() {
         submittedSearchQueryRef.current = q;
         saveSearchQuery(q);
         setSearchArtists([]);
+        setSearchAlbums([]);
+        setSearchPlaylists([]);
+        setSearchCollectionsLoading(true);
         void window.vkDesktop.searchArtists(q).then((artists) => {
           if (searchReqIdRef.current === reqId && authEpochRef.current === epoch) {
             setSearchArtists(artists);
           }
         });
+        void window.vkDesktop
+          .searchCollections(q, 0)
+          .then((col) => {
+            if (searchReqIdRef.current === reqId && authEpochRef.current === epoch) {
+              setSearchAlbums(col.albums ?? []);
+              setSearchPlaylists(col.playlists ?? []);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (searchReqIdRef.current === reqId && authEpochRef.current === epoch) {
+              setSearchCollectionsLoading(false);
+            }
+          });
       }
       setSearchLoading(true);
       const offset = append ? searchOffset : 0;
@@ -1622,15 +1726,32 @@ export function App() {
       if (pushHistory && page === 'artist' && activeArtist && activeArtist.name.toLowerCase() !== clean.toLowerCase()) {
         setArtistStack((prev) => [...prev.slice(-8), activeArtist]);
       } else if (page !== 'artist') {
+        setArtistReturnPage(page);
         setArtistStack([]);
       }
       const reqId = ++artistReqIdRef.current;
+      const cacheKey = (artistId || clean).toLowerCase();
+      const cached = artistProfileCache.get(cacheKey);
+      const isFresh = Boolean(cached && Date.now() - cached.ts < ARTIST_CACHE_TTL_MS);
       setActiveArtist({ name: clean, id: artistId });
-      setArtistProfile(null);
-      setArtistLoading(true);
       setPage('artist');
+      if (cached && isFresh) {
+        setArtistProfile(cached.data);
+        setArtistLoading(false);
+        return;
+      }
+      setArtistProfile(cached?.data ?? null);
+      setArtistLoading(!cached);
       const prof = await window.vkDesktop.getArtistProfile(clean, artistId);
       if (artistReqIdRef.current !== reqId) return;
+      if (!prof.error) {
+        if (artistProfileCache.size >= 40) {
+          const oldest = artistProfileCache.keys().next().value;
+          if (oldest) artistProfileCache.delete(oldest);
+        }
+        artistProfileCache.set(cacheKey, { data: prof, ts: Date.now() });
+        if (prof.id) artistProfileCache.set(prof.id.toLowerCase(), { data: prof, ts: Date.now() });
+      }
       setArtistProfile(prof);
       setArtistLoading(false);
     },
@@ -1643,9 +1764,51 @@ export function App() {
       setArtistStack((s) => s.slice(0, -1));
       void openArtistCard(prev.name, prev.id, false);
     } else {
-      setPage('my');
+      setPage(artistReturnPage);
     }
-  }, [artistStack, openArtistCard]);
+  }, [artistStack, artistReturnPage, openArtistCard]);
+
+  const handleStartArtistMix = useCallback(
+    async (artistName: string, artistId?: string) => {
+      if (artistId) {
+        try {
+          const disliked = dislikedKeysRef.current;
+          const res = await window.vkDesktop.getStreamMixAudios(undefined, 18, {
+            mixId: 'artist',
+            entityId: artistId,
+            excludeKeys: Array.from(disliked).slice(-150),
+          });
+          const filtered = res.tracks.filter((t) => !disliked.has(t.key));
+          if (filtered.length > 0) {
+            const session: ActiveMixSession = {
+              mixId: 'artist',
+              entityId: artistId,
+              title: `Микс: ${artistName}`,
+            };
+            setActiveMixSession(session);
+            activeMixRef.current = session;
+            setPlayingPlaylistKey(null);
+            engine.playFromList(filtered, 0);
+            pushToast(`Микс по артисту: ${artistName}`, 'ok');
+            return;
+          }
+        } catch {
+          // Fall back to wave preset below
+        }
+      }
+      void startWavePreset(
+        {
+          mood: 'any',
+          familiarity: 'any',
+          language: 'any',
+          seedArtist: artistName,
+          label: `В стиле ${artistName}`,
+        },
+        `Микс: ${artistName}`
+      );
+    },
+    [engine, pushToast, startWavePreset]
+  );
 
   const handleArtistClick = useCallback(
     (artistName: string, artistId?: string) => {
@@ -1803,9 +1966,9 @@ export function App() {
   useEffect(() => {
     const snap: NavSnapshot = {
       page,
-      playlist: activePlaylist,
-      customPlId: activeCustomPlId,
-      artist: activeArtist,
+      playlist: page === 'playlists' ? activePlaylist : null,
+      customPlId: page === 'playlists' ? activeCustomPlId : null,
+      artist: page === 'artist' ? activeArtist : null,
     };
     const prevSnap = lastNavSnapshotRef.current;
     if (prevSnap && !isNavRestoringRef.current) {
@@ -1842,13 +2005,13 @@ export function App() {
         homeScrollTopRef.current = stageRef.current?.scrollTop ?? 0;
       }
       setPage(snap.page);
-      setActivePlaylist(snap.playlist);
-      setActiveCustomPlId(snap.customPlId);
-      setActiveArtist(snap.artist);
-      if (snap.playlist) {
+      setActivePlaylist(snap.page === 'playlists' ? snap.playlist : null);
+      setActiveCustomPlId(snap.page === 'playlists' ? snap.customPlId : null);
+      setActiveArtist(snap.page === 'artist' ? snap.artist : null);
+      if (snap.page === 'playlists' && snap.playlist) {
         void openPlaylist(snap.playlist, false);
       }
-      if (snap.artist) {
+      if (snap.page === 'artist' && snap.artist) {
         void openArtistCard(snap.artist.name, snap.artist.id, false);
       }
     };
@@ -2342,9 +2505,13 @@ export function App() {
 
   const activeCustomPlaylist = customPlaylists.find((p) => p.id === activeCustomPlId) ?? null;
 
+  const playerBarStyle = settings?.playerBarStyle === 'capsule' ? 'capsule' : 'classic';
+
   return (
     <div
       className="vkx-app"
+      data-page={page}
+      data-playerbar={playerBarStyle}
       data-compact={settings?.compactMode ? 'true' : 'false'}
       data-reduced={settings?.reducedEffects ? 'true' : 'false'}
       onDragEnter={handleDragEnter}
@@ -2354,17 +2521,13 @@ export function App() {
       onDragLeave={handleDragLeave}
       onDrop={(e) => void handleDropFiles(e)}
     >
-      <div className="aurora-mesh" aria-hidden="true">
-        <span className="aurora-orb orb-1" />
-        <span className="aurora-orb orb-2" />
-      </div>
       <div
-        className={`ambient-backdrop ${activeAmbientSlot === 0 && ambientSlots[0] ? 'visible' : ''}`}
+        className={`ambient-backdrop ${page !== 'home' && activeAmbientSlot === 0 && ambientSlots[0] ? 'visible' : ''}`}
         style={ambientSlots[0] ? { backgroundImage: `url("${ambientSlots[0]}")` } : undefined}
         aria-hidden="true"
       />
       <div
-        className={`ambient-backdrop ${activeAmbientSlot === 1 && ambientSlots[1] ? 'visible' : ''}`}
+        className={`ambient-backdrop ${page !== 'home' && activeAmbientSlot === 1 && ambientSlots[1] ? 'visible' : ''}`}
         style={ambientSlots[1] ? { backgroundImage: `url("${ambientSlots[1]}")` } : undefined}
         aria-hidden="true"
       />
@@ -2556,7 +2719,15 @@ export function App() {
             <button
               className="icon-btn"
               title={collapsed ? 'Развернуть' : 'Свернуть'}
-              onClick={() => void updateSettings({ sidebarCollapsed: !collapsed })}
+              onClick={() => {
+              const next = !collapsed;
+              setSettings((prev) => (prev ? { ...prev, sidebarCollapsed: next } : prev));
+              if (sidebarTimerRef.current !== null) window.clearTimeout(sidebarTimerRef.current);
+              sidebarTimerRef.current = window.setTimeout(() => {
+                sidebarTimerRef.current = null;
+                void window.vkDesktop.updateSettings({ sidebarCollapsed: next });
+              }, 220);
+            }}
             >
               {collapsed ? <IconChevronRight size={15} /> : <IconChevronLeft size={15} />}
             </button>
@@ -2911,13 +3082,7 @@ export function App() {
                       onChange={(e) => setFilterText(e.target.value)}
                     />
                   </div>
-                  <select className="select filter-select" value={sortMode} onChange={(e) => setSortMode(e.target.value as SortMode)}>
-                    <option value="default">По умолчанию</option>
-                    <option value="title">По названию (А–Я)</option>
-                    <option value="artist">По исполнителю (А–Я)</option>
-                    <option value="duration">По длительности</option>
-                    <option value="replaced">Только FckCensor ⇄</option>
-                  </select>
+                  <VkSortDropdown value={sortMode} onChange={setSortMode} />
                 </div>
               )}
 
@@ -3130,17 +3295,7 @@ export function App() {
                           onChange={(e) => setPlaylistFilterText(e.target.value)}
                         />
                       </div>
-                      <select
-                        className="select filter-select"
-                        value={playlistSortMode}
-                        onChange={(e) => setPlaylistSortMode(e.target.value as SortMode)}
-                      >
-                        <option value="default">По умолчанию</option>
-                        <option value="title">По названию (А–Я)</option>
-                        <option value="artist">По исполнителю (А–Я)</option>
-                        <option value="duration">По длительности</option>
-                        <option value="replaced">Только FckCensor ⇄</option>
-                      </select>
+                      <VkSortDropdown value={playlistSortMode} onChange={setPlaylistSortMode} />
                     </div>
                   )}
                   <TrackList
@@ -3533,15 +3688,191 @@ export function App() {
                   </button>
                 </div>
               )}
-              {searchLoading && searchResults.length === 0 ? (
+              {(searchResults.length > 0 || searchArtists.length > 0 || searchAlbums.length > 0 || searchPlaylists.length > 0 || searchLoading) && (
+                <div className="search-tabs" role="tablist" aria-label="Разделы поиска">
+                  <button
+                    type="button"
+                    className={`search-tab ${searchTab === 'all' ? 'active' : ''}`}
+                    onClick={() => setSearchTab('all')}
+                  >
+                    Всё
+                  </button>
+                  <button
+                    type="button"
+                    className={`search-tab ${searchTab === 'tracks' ? 'active' : ''}`}
+                    onClick={() => setSearchTab('tracks')}
+                  >
+                    Треки{searchResults.length > 0 ? ` (${searchResults.length})` : ''}
+                  </button>
+                  <button
+                    type="button"
+                    className={`search-tab ${searchTab === 'artists' ? 'active' : ''}`}
+                    onClick={() => setSearchTab('artists')}
+                  >
+                    Артисты{searchArtists.length > 0 ? ` (${searchArtists.length})` : ''}
+                  </button>
+                  <button
+                    type="button"
+                    className={`search-tab ${searchTab === 'collections' ? 'active' : ''}`}
+                    onClick={() => setSearchTab('collections')}
+                  >
+                    Альбомы и плейлисты
+                    {searchAlbums.length + searchPlaylists.length > 0
+                      ? ` (${searchAlbums.length + searchPlaylists.length})`
+                      : ''}
+                  </button>
+                </div>
+              )}
+              {searchLoading && searchResults.length === 0 && searchArtists.length === 0 ? (
                 <div className="empty-state">Поиск...</div>
+              ) : searchTab === 'artists' ? (
+                searchArtists.length === 0 ? (
+                  <div className="empty-state">Артисты не найдены</div>
+                ) : (
+                  <div className="search-artists-grid">
+                    {searchArtists.map((a) => (
+                      <button
+                        key={a.id || a.name}
+                        className="search-artist-grid-card"
+                        onClick={() => handleArtistClick(a.name, a.id)}
+                      >
+                        {a.photoUrl ? (
+                          <img className="search-artist-grid-avatar" src={a.photoUrl} alt="" loading="lazy" />
+                        ) : (
+                          <span className="search-artist-grid-avatar fallback">
+                            {a.name.slice(0, 1).toUpperCase()}
+                          </span>
+                        )}
+                        <span className="search-artist-grid-name">{a.name}</span>
+                        <span className="search-artist-grid-sub">Исполнитель</span>
+                      </button>
+                    ))}
+                  </div>
+                )
+              ) : searchTab === 'collections' ? (
+                searchCollectionsLoading && searchAlbums.length === 0 && searchPlaylists.length === 0 ? (
+                  <div className="empty-state">Ищем альбомы и плейлисты...</div>
+                ) : searchAlbums.length === 0 && searchPlaylists.length === 0 ? (
+                  <div className="empty-state">Альбомы и плейлисты не найдены</div>
+                ) : (
+                  <div className="search-collections-stack">
+                    {searchAlbums.length > 0 && (
+                      <section className="artist-section">
+                        <div className="section-label" style={{ marginTop: 0 }}>Альбомы ({searchAlbums.length})</div>
+                        <div className="artist-release-grid">
+                          {searchAlbums.map((pl) => (
+                            <div
+                              key={pl.key}
+                              role="button"
+                              tabIndex={0}
+                              className="artist-release-card shine-card"
+                              onClick={() => {
+                                setPlaylistReturnPage('search');
+                                void openPlaylist(pl, false);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setPlaylistReturnPage('search');
+                                  void openPlaylist(pl, false);
+                                }
+                              }}
+                            >
+                              <div className="artist-release-cover-wrap">
+                                {pl.coverUrl ? (
+                                  <img className="artist-release-cover" src={pl.coverUrl} alt="" loading="lazy" />
+                                ) : (
+                                  <div className="artist-release-cover fallback"><IconPlaylists size={28} /></div>
+                                )}
+                                <button
+                                  type="button"
+                                  className="quick-play-fab"
+                                  title={`Слушать «${pl.title}»`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void playPlaylistNow(pl);
+                                  }}
+                                >
+                                  <IconPlay size={16} />
+                                </button>
+                              </div>
+                              <div className="artist-release-title-row">
+                                <span className="artist-release-title">{pl.title}</span>
+                                {pl.isExplicit && <span className="explicit-badge sm">E</span>}
+                              </div>
+                              <div className="artist-release-sub">{pl.authorName || 'Альбом'}</div>
+                              {pl.year ? <div className="artist-release-year">{pl.year}</div> : null}
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+                    {searchPlaylists.length > 0 && (
+                      <section className="artist-section">
+                        <div className="section-label">Плейлисты ({searchPlaylists.length})</div>
+                        <div className="artist-release-grid">
+                          {searchPlaylists.map((pl) => (
+                            <div
+                              key={pl.key}
+                              role="button"
+                              tabIndex={0}
+                              className="artist-release-card shine-card"
+                              onClick={() => {
+                                setPlaylistReturnPage('search');
+                                void openPlaylist(pl, false);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setPlaylistReturnPage('search');
+                                  void openPlaylist(pl, false);
+                                }
+                              }}
+                            >
+                              <div className="artist-release-cover-wrap">
+                                {pl.coverUrl ? (
+                                  <img className="artist-release-cover" src={pl.coverUrl} alt="" loading="lazy" />
+                                ) : (
+                                  <div className="artist-release-cover fallback"><IconPlaylists size={28} /></div>
+                                )}
+                                <button
+                                  type="button"
+                                  className="quick-play-fab"
+                                  title={`Слушать «${pl.title}»`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void playPlaylistNow(pl);
+                                  }}
+                                >
+                                  <IconPlay size={16} />
+                                </button>
+                              </div>
+                              <div className="artist-release-title-row">
+                                <span className="artist-release-title">{pl.title}</span>
+                                {pl.isExplicit && <span className="explicit-badge sm">E</span>}
+                              </div>
+                              <div className="artist-release-sub">{pl.authorName || `${pl.totalCount} треков`}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+                  </div>
+                )
               ) : (
                 <>
-                  {searchArtists.length > 0 && (
+                  {searchTab === 'all' && searchArtists.length > 0 && (
                     <section className="search-artists-section">
-                      <div className="section-label" style={{ marginTop: 0 }}>Исполнители</div>
+                      <div className="artist-sec-head compact">
+                        <div className="section-label" style={{ margin: 0 }}>Исполнители</div>
+                        {searchArtists.length > 4 && (
+                          <button type="button" className="link-btn" onClick={() => setSearchTab('artists')}>
+                            Все ({searchArtists.length}) →
+                          </button>
+                        )}
+                      </div>
                       <div className="search-artists-row">
-                        {searchArtists.map((a) => (
+                        {searchArtists.slice(0, 10).map((a) => (
                           <button
                             key={a.id || a.name}
                             className="search-artist-card"
@@ -3553,6 +3884,41 @@ export function App() {
                               <span className="search-artist-avatar fallback">{a.name.slice(0, 1)}</span>
                             )}
                             <span className="search-artist-name">{a.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                  {searchTab === 'all' && (searchAlbums.length > 0 || searchPlaylists.length > 0) && (
+                    <section className="search-collections-preview">
+                      <div className="artist-sec-head compact">
+                        <div className="section-label" style={{ margin: 0 }}>Альбомы и плейлисты</div>
+                        <button type="button" className="link-btn" onClick={() => setSearchTab('collections')}>
+                          Все ({searchAlbums.length + searchPlaylists.length}) →
+                        </button>
+                      </div>
+                      <div className="search-collections-row">
+                        {[...searchAlbums.slice(0, 5), ...searchPlaylists.slice(0, 5)].map((pl) => (
+                          <button
+                            key={pl.key}
+                            type="button"
+                            className="search-col-card"
+                            onClick={() => {
+                              setPlaylistReturnPage('search');
+                              void openPlaylist(pl, false);
+                            }}
+                          >
+                            {pl.coverUrl ? (
+                              <img className="search-col-cover" src={pl.coverUrl} alt="" loading="lazy" />
+                            ) : (
+                              <div className="search-col-cover fallback"><IconPlaylists size={22} /></div>
+                            )}
+                            <div className="search-col-meta">
+                              <div className="search-col-title">{pl.title}</div>
+                              <div className="search-col-sub">
+                                {pl.authorName || (pl.year ? String(pl.year) : `${pl.totalCount} треков`)}
+                              </div>
+                            </div>
                           </button>
                         ))}
                       </div>
@@ -3616,6 +3982,13 @@ export function App() {
                     onOverride={setOverrideTarget}
                     onDownload={(t) => void handleDownload(t)}
                     onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
+                    customPlaylists={customPlaylists}
+                    editableVkPlaylists={editableVkPlaylists}
+                    onBulkAddToQueue={handleBulkAddToQueue}
+                    onBulkDownload={(ts) => void handleBatchDownload(ts)}
+                    onBulkAddOrDelete={(ts, m) => void handleBulkAddOrDelete(ts, m)}
+                    onBulkAddToCustomPlaylist={handleBulkAddToCustomPlaylist}
+                    onBulkAddToVkPlaylist={(pl, ts) => void handleBulkAddToVkPlaylist(pl, ts)}
                     onArtistClick={handleArtistClick}
                     onContextMenu={(t, x, y) => openContextMenu(t, x, y, 'external')}
                     mode="external"
@@ -3655,6 +4028,13 @@ export function App() {
                     onOverride={setOverrideTarget}
                     onDownload={(t) => void handleDownload(t)}
                     onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
+                    customPlaylists={customPlaylists}
+                    editableVkPlaylists={editableVkPlaylists}
+                    onBulkAddToQueue={handleBulkAddToQueue}
+                    onBulkDownload={(ts) => void handleBatchDownload(ts)}
+                    onBulkAddOrDelete={(ts, m) => void handleBulkAddOrDelete(ts, m)}
+                    onBulkAddToCustomPlaylist={handleBulkAddToCustomPlaylist}
+                    onBulkAddToVkPlaylist={(pl, ts) => void handleBulkAddToVkPlaylist(pl, ts)}
                     onArtistClick={handleArtistClick}
                     onContextMenu={(t, x, y) => openContextMenu(t, x, y, 'external')}
                     mode="external"
@@ -3725,10 +4105,18 @@ export function App() {
                   markReplaced={markReplaced}
                   libraryKeys={myTrackKeys}
                   isTrackInLibrary={checkInLibrary}
+                  downloadingKeys={downloadingKeys}
                   onPlay={playTracks}
                   onOverride={setOverrideTarget}
                   onDownload={(t) => void handleDownload(t)}
                   onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
+                  customPlaylists={customPlaylists}
+                  editableVkPlaylists={editableVkPlaylists}
+                  onBulkAddToQueue={handleBulkAddToQueue}
+                  onBulkDownload={(ts) => void handleBatchDownload(ts)}
+                  onBulkAddOrDelete={(ts, m) => void handleBulkAddOrDelete(ts, m)}
+                  onBulkAddToCustomPlaylist={handleBulkAddToCustomPlaylist}
+                  onBulkAddToVkPlaylist={(pl, ts) => void handleBulkAddToVkPlaylist(pl, ts)}
                   onArtistClick={handleArtistClick}
                   onContextMenu={(t, x, y) => openContextMenu(t, x, y, 'external')}
                   mode="external"
@@ -3739,30 +4127,62 @@ export function App() {
             <ArtistPage
               key={`artist-${activeArtist.id || activeArtist.name}`}
               artistName={activeArtist.name}
+              returnLabel={
+                artistReturnPage === 'home'
+                  ? 'Главная'
+                  : artistReturnPage === 'search'
+                  ? 'Поиск'
+                  : artistReturnPage === 'playlists'
+                  ? 'Плейлисты'
+                  : artistReturnPage === 'recoms'
+                  ? 'Рекомендации'
+                  : artistReturnPage === 'popular'
+                  ? 'Чарты'
+                  : artistReturnPage === 'history'
+                  ? 'История'
+                  : artistReturnPage === 'stats'
+                  ? 'Статистика'
+                  : 'Моя музыка'
+              }
               profile={artistProfile}
               loading={artistLoading}
               canGoBack={artistStack.length > 0}
               libraryTracks={myTracks}
               libraryKeys={myTrackKeys}
               isTrackInLibrary={checkInLibrary}
+              downloadingKeys={downloadingKeys}
               currentKey={engine.state.currentTrack?.key ?? null}
               isPlaying={engine.state.isPlaying}
               markReplaced={markReplaced}
+              customPlaylists={customPlaylists}
+              editableVkPlaylists={editableVkPlaylists}
               onBack={handleArtistBack}
               onPlay={playTracks}
               onShuffle={shuffleTracks}
+              onStartArtistMix={(n, id) => void handleStartArtistMix(n, id)}
               onStartRadio={(t) => void startTrackRadio(t)}
               onDownloadTop={(tracks) => void handleBatchDownload(tracks)}
               onOpenAlbum={(album) => {
                 setActiveCustomPlId(null);
+                setPlaylistReturnPage('artist');
                 setPage('playlists');
                 void openPlaylist(album, false);
               }}
+              onPlayAlbumNow={(album) => void playPlaylistNow(album)}
               onOpenArtist={handleArtistClick}
               onOverride={setOverrideTarget}
               onDownload={(t) => void handleDownload(t)}
               onAddOrDelete={(t) => void handleAddOrDelete(t, checkInLibrary(t) ? 'library' : 'external')}
               onContextMenu={(t, x, y) => openContextMenu(t, x, y, checkInLibrary(t) ? 'library' : 'external')}
+              onPauseAudioForVideo={() => {
+                if (engine.state.isPlaying) engine.togglePlayPause();
+              }}
+              onNotify={pushToast}
+              onBulkAddToQueue={handleBulkAddToQueue}
+              onBulkDownload={(ts) => void handleBatchDownload(ts)}
+              onBulkAddOrDelete={(ts, m) => void handleBulkAddOrDelete(ts, m)}
+              onBulkAddToCustomPlaylist={handleBulkAddToCustomPlaylist}
+              onBulkAddToVkPlaylist={(pl, ts) => void handleBulkAddToVkPlaylist(pl, ts)}
             />
           ) : page === 'stats' ? (
             <StatsPage
@@ -4310,8 +4730,8 @@ export function App() {
         />
       </div>
 
-      {/* Bottom Glass Player Bar */}
-      <footer className="playerbar">
+      {/* Bottom Player Bar (Classic or Floating Capsule style) */}
+      <footer className={playerBarStyle === 'capsule' ? 'playerbar playerbar-capsule' : 'playerbar'}>
         <div className="pb-left">
           <button
             className="pb-cover-btn"

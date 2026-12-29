@@ -637,6 +637,9 @@ where
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string(),
+                thumb_url: None,
+                date: None,
+                year: None,
                 url: resolve_media_url(&full_path),
                 access_key: None,
                 lyrics_id: None,
@@ -647,6 +650,7 @@ where
                 local_path: Some(full_path),
                 file_size_bytes: Some(file_meta.len()),
                 is_radio: None,
+                is_explicit: None,
             },
         ));
     }

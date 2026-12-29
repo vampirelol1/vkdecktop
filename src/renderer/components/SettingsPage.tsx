@@ -6,9 +6,9 @@ import type {
   FocusLayout,
   LyricsAlign,
   LyricsSize,
+  PlayerBarStyle,
   SettingsPatch,
   VisualizerMode,
-  VkApiDomain,
 } from '../../shared/types';
 import { AudioVisualizer } from './AudioVisualizer';
 import { CrossfadeControl } from './CrossfadeControl';
@@ -258,15 +258,6 @@ export function SettingsPage({
               </div>
 
               <M3SwitchRow
-                title="Пульсация свечения в такт басу"
-                subtitle="Мягкое свечение слов под ритм музыки в режиме «Кино»"
-                checked={settings.cinemaBeatGlow !== false}
-                onToggle={() =>
-                  void onUpdateSettings({ cinemaBeatGlow: settings.cinemaBeatGlow === false })
-                }
-              />
-
-              <M3SwitchRow
                 title="∞ Автопродолжение похожими треками"
                 subtitle="Когда заканчивается плейлист или альбом, Vexa сама добавляет похожие"
                 checked={settings.autoplaySimilar !== false}
@@ -278,24 +269,8 @@ export function SettingsPage({
           </section>
 
           <section className="m3-section">
-            <M3SectionHeader>Подключение и хранилище</M3SectionHeader>
+            <M3SectionHeader>Хранилище и резервные копии</M3SectionHeader>
             <M3ListGroup>
-              <div className="m3-item m3-stack-row">
-                <div className="m3-row-text">
-                  <span className="m3-row-title">Домен VK API</span>
-                  <span className="m3-row-sub">Сервер для запросов к библиотеке и каталогу VK</span>
-                </div>
-                <M3SegmentedButtons<VkApiDomain>
-                  ariaLabel="Домен VK API"
-                  value={settings.apiDomain}
-                  options={[
-                    { value: 'api.vk.com', label: 'api.vk.com' },
-                    { value: 'api.vk.ru', label: 'api.vk.ru' },
-                  ]}
-                  onChange={(next) => void onUpdateSettings({ apiDomain: next })}
-                />
-              </div>
-
               <div className="m3-item m3-action-row">
                 <span className="m3-row-icon"><IconFolder size={17} /></span>
                 <div className="m3-row-text">
@@ -329,6 +304,22 @@ export function SettingsPage({
           <section className="m3-section">
             <M3SectionHeader>Окно и поведение</M3SectionHeader>
             <M3ListGroup>
+              <div className="m3-item m3-stack-row">
+                <div className="m3-row-text">
+                  <span className="m3-row-title">Стиль панели плеера</span>
+                  <span className="m3-row-sub">Классическая нижняя полоса или плавающая капсула</span>
+                </div>
+                <M3SegmentedButtons<PlayerBarStyle>
+                  ariaLabel="Стиль панели плеера"
+                  value={(settings.playerBarStyle as PlayerBarStyle) || 'classic'}
+                  options={[
+                    { value: 'classic', label: 'Классическая' },
+                    { value: 'capsule', label: 'Капсула' },
+                  ]}
+                  onChange={(next) => void onUpdateSettings({ playerBarStyle: next })}
+                />
+              </div>
+
               <M3SwitchRow
                 icon={<IconWand size={17} />}
                 title="Адаптивный цвет под обложку"

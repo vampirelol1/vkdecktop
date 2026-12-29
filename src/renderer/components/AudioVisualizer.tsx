@@ -155,8 +155,7 @@ export function AudioVisualizer({
         ctx.lineWidth = isMini ? 1.8 : 2.4;
         ctx.lineJoin = 'round';
         ctx.lineCap = 'round';
-        ctx.shadowColor = accent;
-        ctx.shadowBlur = isMini ? 4 : 10;
+        ctx.shadowBlur = 0;
         ctx.beginPath();
         const slice = width / (len - 1);
         const amp = height * (isMini ? 0.46 : 0.44);

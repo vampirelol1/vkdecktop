@@ -1,6 +1,6 @@
 [package]
 name = "vk-x-desktop"
-version = "1.0.5"
+version = "1.0.6"
 description = "Vexa — нативный клиент VK Музыки с FckCensor VK"
 authors = ["Vexa"]
 edition = "2021"
