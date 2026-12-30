@@ -23,6 +23,7 @@ const SECONDARY_LIST_URL: &str =
 const YANDEX_API: &str = "https://api.music.yandex.net/tracks";
 const LRC_RED_CLIENT: &str = "FckCensorVK/0.6.0 (https://github.com/fcensor-data/FkCensorData)";
 const DURATION_TOLERANCE: f64 = 6.0;
+const MERGE_SCHEMA_VERSION: u64 = 2;
 const MAX_LINES: usize = 600;
 const DEFAULT_LINE_MS: u64 = 4000;
 const MAX_ENTRIES: usize = 200_000;
@@ -757,28 +758,42 @@ fn merge_yandex_candidates(primary: &[Value], secondary: &[Value]) -> (Vec<Value
         let cur = &mut out[idx];
         let mut changed = false;
 
-        let cur_needs_url = cur.get("titleOnly").and_then(|v| v.as_bool()).unwrap_or(false)
-            || cur
-                .get("url")
-                .and_then(|v| v.as_str())
-                .map(|x| x.is_empty())
-                .unwrap_or(true);
         let sec_has_url = !s.get("titleOnly").and_then(|v| v.as_bool()).unwrap_or(false)
             && s.get("url")
                 .and_then(|v| v.as_str())
                 .map(|x| !x.is_empty())
                 .unwrap_or(false);
-        if cur_needs_url && sec_has_url {
-            if let Some(url_val) = s.get("url") {
-                cur.insert("url".into(), url_val.clone());
+        if sec_has_url {
+            let prev_dur_val = cur.get("durationSec").cloned();
+            let prev_dur = prev_dur_val.as_ref().and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let cur_url = cur.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let sec_url = s.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let cur_title_only = cur.get("titleOnly").and_then(|v| v.as_bool()).unwrap_or(false);
+            if cur_url != sec_url || cur_title_only {
+                if let Some(url_val) = s.get("url") {
+                    cur.insert("url".into(), url_val.clone());
+                }
+                cur.remove("titleOnly");
+                changed = true;
             }
-            cur.remove("titleOnly");
-            changed = true;
-            let cur_d = cur.get("durationSec").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let sec_d = s.get("durationSec").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            if cur_d <= 0.0 && sec_d > 0.0 {
-                if let Some(d_val) = s.get("durationSec") {
-                    cur.insert("durationSec".into(), d_val.clone());
+            if sec_d > 0.0 {
+                let has_alt = cur
+                    .get("altDurationSec")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0)
+                    > 0.0;
+                if prev_dur > 0.0 && (prev_dur - sec_d).abs() > DURATION_TOLERANCE && !has_alt {
+                    if let Some(pv) = prev_dur_val {
+                        cur.insert("altDurationSec".into(), pv);
+                    }
+                }
+                let cur_d_now = cur.get("durationSec").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if (cur_d_now - sec_d).abs() > f64::EPSILON {
+                    if let Some(d_val) = s.get("durationSec") {
+                        cur.insert("durationSec".into(), d_val.clone());
+                    }
+                    changed = true;
                 }
             }
         }
@@ -1262,6 +1277,7 @@ impl FckCensorRuntime {
             if let Some(v) = patch.lite {
                 cur.lite = v;
             }
+            let yandex_token_updated = patch.yandex_token.is_some();
             if let Some(v) = patch.yandex_token {
                 cur.yandex_token = v;
             }
@@ -1273,6 +1289,12 @@ impl FckCensorRuntime {
             }
             if let Some(obj) = guard.as_object_mut() {
                 obj.insert("settings".into(), json!(cur));
+                if yandex_token_updated {
+                    if let Some(ym) = obj.get_mut("yandex_meta").and_then(|v| v.as_object_mut()) {
+                        ym.insert("error".into(), json!(""));
+                        ym.insert("authError".into(), json!(false));
+                    }
+                }
             }
             guard.clone()
         };
@@ -1361,7 +1383,11 @@ impl FckCensorRuntime {
                 .and_then(|m| m.get("secondaryMerged"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            if kind == "yandex" && !secondary_merged {
+            let merge_version = remote_meta
+                .and_then(|m| m.get("mergeVersion"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            if kind == "yandex" && (!secondary_merged || merge_version < MERGE_SCHEMA_VERSION) {
                 return true;
             }
         }
@@ -1568,7 +1594,7 @@ impl FckCensorRuntime {
                 self.save_storage(&snap);
             }
         } else {
-            let (prev_etag, prev_kind, prev_secondary_merged) = self
+            let (prev_etag, prev_kind, prev_secondary_merged, prev_merge_version) = self
                 .storage
                 .read()
                 .ok()
@@ -1581,7 +1607,8 @@ impl FckCensorRuntime {
                     };
                     let kind = m.get("kind").and_then(|k| k.as_str()).unwrap_or("").to_string();
                     let merged = m.get("secondaryMerged").and_then(|v| v.as_bool()).unwrap_or(false);
-                    (etag, kind, merged)
+                    let merge_ver = m.get("mergeVersion").and_then(|v| v.as_u64()).unwrap_or(0);
+                    (etag, kind, merged, merge_ver)
                 })
                 .unwrap_or_default();
 
@@ -1594,7 +1621,10 @@ impl FckCensorRuntime {
             if status == 304 {
                 if use_secondary && prev_kind == "yandex" {
                     let (sec_candidates, sec_changed) = self.fetch_secondary_yandex_list(false).await;
-                    if sec_changed || (!prev_secondary_merged && !sec_candidates.is_empty()) {
+                    if sec_changed
+                        || ((!prev_secondary_merged || prev_merge_version < MERGE_SCHEMA_VERSION)
+                            && !sec_candidates.is_empty())
+                    {
                         let primary = {
                             let st = self.storage.read().unwrap_or_else(|e| e.into_inner());
                             let stored_primary = st
@@ -1626,6 +1656,7 @@ impl FckCensorRuntime {
                                 t_obj.insert("count".into(), json!(merged_len));
                                 t_obj.insert("secondaryCount".into(), json!(added));
                                 t_obj.insert("secondaryMerged".into(), json!(true));
+                                t_obj.insert("mergeVersion".into(), json!(MERGE_SCHEMA_VERSION));
                             }
                             st.clone()
                         };
@@ -1682,7 +1713,8 @@ impl FckCensorRuntime {
                                 "kind": "yandex",
                                 "count": count,
                                 "secondaryCount": added,
-                                "secondaryMerged": secondary_merged
+                                "secondaryMerged": secondary_merged,
+                                "mergeVersion": if secondary_merged { MERGE_SCHEMA_VERSION } else { 0 }
                             }),
                         );
                         st.clone()
@@ -1873,7 +1905,7 @@ impl FckCensorRuntime {
             return Ok(());
         }
 
-        self.patch_obj_field("yandex_meta", json!({ "running": true, "error": "", "done": 0, "todo": todo.len() }));
+        self.patch_obj_field("yandex_meta", json!({ "running": true, "error": "", "authError": false, "done": 0, "todo": todo.len() }));
 
         let profiles = [
             ("web", "YandexMusicWebNext/1.0.0", "web"),
@@ -1884,6 +1916,7 @@ impl FckCensorRuntime {
             let body = format!("track-ids={}", chunk.join(","));
             let mut ok_json: Option<Value> = None;
             let mut last_err = String::new();
+            let mut last_status: Option<u16> = None;
 
             for (_name, client_hdr, tag) in profiles {
                 let url = format!("{YANDEX_API}?fck={tag}");
@@ -1911,12 +1944,14 @@ impl FckCensorRuntime {
                     }
                     Ok(resp) => {
                         let code = resp.status().as_u16();
+                        last_status = Some(code);
                         last_err = format!("HTTP {code}");
                         if code != 401 && code != 403 {
                             break;
                         }
                     }
                     Err(e) => {
+                        last_status = None;
                         last_err = e.to_string();
                         break;
                     }
@@ -1924,7 +1959,8 @@ impl FckCensorRuntime {
             }
 
             let Some(json_val) = ok_json else {
-                self.patch_obj_field("yandex_meta", json!({ "running": false, "error": last_err }));
+                let auth_err = matches!(last_status, Some(401 | 403));
+                self.patch_obj_field("yandex_meta", json!({ "running": false, "error": last_err, "authError": auth_err }));
                 return Err(last_err);
             };
 
@@ -2007,7 +2043,7 @@ impl FckCensorRuntime {
             }
         }
 
-        self.patch_obj_field("yandex_meta", json!({ "running": false, "error": "" }));
+        self.patch_obj_field("yandex_meta", json!({ "running": false, "error": "", "authError": false }));
         Ok(())
     }
 
@@ -2415,13 +2451,14 @@ mod tests {
         assert_eq!(m0["title"], "Upgraded Title");
         assert_eq!(m0["cover"], "cover.jpg");
         assert_eq!(m0["artists"], json!(["Artist One"]));
-        assert_eq!(m0["durationSec"], 180);
-        assert_eq!(m0["altDurationSec"], 195);
+        assert_eq!(m0["durationSec"], 195);
+        assert_eq!(m0["altDurationSec"], 180);
 
         let m1 = &merged[1];
-        assert_eq!(m1["url"], "https://cdn.example.com/200.mp3");
+        assert_eq!(m1["url"], "https://cdn.example.com/200-alt.mp3");
         assert_eq!(m1["title"], "Primary Track");
-        assert_eq!(m1["altDurationSec"], 210);
+        assert_eq!(m1["durationSec"], 210);
+        assert_eq!(m1["altDurationSec"], 180);
 
         let m2 = &merged[2];
         assert_eq!(m2["id"], "300");
