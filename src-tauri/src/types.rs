@@ -140,6 +140,16 @@ pub struct AppSettings {
     pub player_bar_style: String,
     #[serde(default)]
     pub capsule_dark: bool,
+    #[serde(default = "default_auto_theme_mode")]
+    pub auto_theme_mode: String,
+    #[serde(default = "default_auto_theme_light")]
+    pub auto_theme_light: String,
+    #[serde(default = "default_auto_theme_dark")]
+    pub auto_theme_dark: String,
+    #[serde(default = "default_auto_theme_day_hour")]
+    pub auto_theme_day_hour: u8,
+    #[serde(default = "default_auto_theme_night_hour")]
+    pub auto_theme_night_hour: u8,
     #[serde(default)]
     pub equalizer: EqSettings,
     #[serde(default)]
@@ -176,6 +186,11 @@ impl Default for AppSettings {
             auto_check_updates: true,
             player_bar_style: default_player_bar_style(),
             capsule_dark: false,
+            auto_theme_mode: default_auto_theme_mode(),
+            auto_theme_light: default_auto_theme_light(),
+            auto_theme_dark: default_auto_theme_dark(),
+            auto_theme_day_hour: default_auto_theme_day_hour(),
+            auto_theme_night_hour: default_auto_theme_night_hour(),
             equalizer: EqSettings::default(),
             discord_rpc: DiscordRpcSettings::default(),
         }
@@ -212,6 +227,11 @@ pub struct SettingsPatch {
     pub auto_check_updates: Option<bool>,
     pub player_bar_style: Option<String>,
     pub capsule_dark: Option<bool>,
+    pub auto_theme_mode: Option<String>,
+    pub auto_theme_light: Option<String>,
+    pub auto_theme_dark: Option<String>,
+    pub auto_theme_day_hour: Option<u8>,
+    pub auto_theme_night_hour: Option<u8>,
     pub equalizer: Option<EqSettingsPatch>,
     pub discord_rpc: Option<DiscordRpcSettingsPatch>,
 }
@@ -333,6 +353,15 @@ pub struct VkArtistSummary {
     pub photo_url: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VkRecomsArtistsResult {
+    pub suggested: Vec<VkArtistSummary>,
+    pub followed: Vec<VkArtistSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VkAlbumRef {
@@ -411,6 +440,10 @@ pub struct VkPlaylist {
     pub album_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_explicit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plays: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_following: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -894,6 +927,21 @@ fn default_true() -> bool {
 }
 fn default_player_bar_style() -> String {
     "classic".to_string()
+}
+fn default_auto_theme_mode() -> String {
+    "off".to_string()
+}
+fn default_auto_theme_light() -> String {
+    "vkx-light".to_string()
+}
+fn default_auto_theme_dark() -> String {
+    "vkx-dark".to_string()
+}
+fn default_auto_theme_day_hour() -> u8 {
+    7
+}
+fn default_auto_theme_night_hour() -> u8 {
+    21
 }
 fn default_theme() -> String {
     "vkx-dark".to_string()

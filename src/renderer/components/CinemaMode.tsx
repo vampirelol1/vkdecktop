@@ -29,7 +29,6 @@ import {
   IconPlay,
   IconPrev,
   IconRepeat,
-  IconShare,
   IconShuffle,
   IconThumbDown,
   IconVolume,
@@ -66,7 +65,6 @@ interface Props {
   onDislike?: (track: VkTrack) => void;
   onVolumeChange: (v: number) => void;
   onToggleMute: () => void;
-  onOpenShareCard: () => void;
   onArtistClick: (name: string, id?: string) => void;
   onPlayFromQueue: (tracks: VkTrack[], idx: number) => void;
   onMoveQueueItem: (from: number, to: number) => void;
@@ -201,7 +199,6 @@ export function CinemaMode({
   onDislike,
   onVolumeChange,
   onToggleMute,
-  onOpenShareCard,
   onArtistClick,
   onPlayFromQueue,
   onMoveQueueItem,
@@ -973,16 +970,6 @@ export function CinemaMode({
             value={muted ? 0 : volume}
             onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
           />
-          {!track.isRadio && (
-            <button
-              type="button"
-              className="pb-btn"
-              title="Карточка трека (PNG)"
-              onClick={onOpenShareCard}
-            >
-              <IconShare size={15} />
-            </button>
-          )}
         </div>
       </div>
     </div>

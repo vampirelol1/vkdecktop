@@ -13,6 +13,7 @@ import {
   IconPlaylistAdd,
   IconPlus,
   IconQueue,
+  IconSnippet,
   IconSwap,
   IconTrash,
 } from './Icons';
@@ -23,6 +24,7 @@ interface Props {
   isPlaying: boolean;
   onPlay: (tracks: VkTrack[], index: number) => void;
   onOverride: (track: VkTrack) => void;
+  onOpenSnippet?: (track: VkTrack) => void;
   onDownload?: (track: VkTrack) => void;
   onAddOrDelete?: (track: VkTrack) => void;
   onContextMenu?: (track: VkTrack, x: number, y: number) => void;
@@ -54,6 +56,7 @@ export const TrackList = memo(function TrackList({
   isPlaying,
   onPlay,
   onOverride,
+  onOpenSnippet,
   onDownload,
   onAddOrDelete,
   onContextMenu,
@@ -259,6 +262,15 @@ export const TrackList = memo(function TrackList({
             </div>
 
             <div className="tr-actions" onClick={(e) => e.stopPropagation()}>
+              {onOpenSnippet && !track.isRadio && (
+                <button
+                  className="tr-action-btn"
+                  title="Открыть сниппет"
+                  onClick={() => onOpenSnippet(track)}
+                >
+                  <IconSnippet size={15} />
+                </button>
+              )}
               {mode !== 'offline' && (
                 <button
                   className="tr-action-btn"

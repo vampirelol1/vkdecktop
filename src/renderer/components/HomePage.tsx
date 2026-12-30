@@ -29,6 +29,7 @@ import {
   IconThumbDown,
 } from './Icons';
 import { ArtistLinks } from './ArtistLinks';
+import { PlaylistCoverOverlay } from './PlaylistCoverOverlay';
 import type { ListeningStats } from './StatsPage';
 import { describeMixSettings } from './WaveSettingsModal';
 
@@ -97,9 +98,13 @@ interface Props {
   onResetMixSettings: () => void;
   onTogglePlayPause: () => void;
   onOpenWaveModal: () => void;
+  onOpenRecomsSettings?: () => void;
   onNavigate: (page: AppPage) => void;
   onOpenPlaylist: (pl: VkPlaylist) => void;
   onPlayPlaylistNow: (pl: VkPlaylist) => void;
+  savedPlaylistKeys?: Set<string>;
+  onToggleSavePlaylist?: (pl: VkPlaylist) => void;
+  onSharePlaylist?: (pl: VkPlaylist) => void;
   onOpenCustomPlaylist: (plId: string) => void;
   onPlayList: (tracks: VkTrack[], idx: number) => void;
   onOpenArtist: (name: string, id?: string) => void;
@@ -329,9 +334,13 @@ export function HomePage({
   onResetMixSettings,
   onTogglePlayPause,
   onOpenWaveModal,
+  onOpenRecomsSettings,
   onNavigate,
   onOpenPlaylist,
   onPlayPlaylistNow,
+  savedPlaylistKeys,
+  onToggleSavePlaylist,
+  onSharePlaylist,
   onOpenCustomPlaylist,
   onPlayList,
   onOpenArtist,
@@ -879,7 +888,10 @@ export function HomePage({
                 <h2>{heading}</h2>
                 {blk.subtitle && <p className="home-block-sub">{blk.subtitle}</p>}
               </div>
-              <button className="vk-algo-tune-link" onClick={onOpenWaveModal}>
+              <button
+                className="vk-algo-tune-link"
+                onClick={() => (onOpenRecomsSettings ? onOpenRecomsSettings() : onOpenWaveModal())}
+              >
                 <span>Настроить рекомендации</span>
                 <IconChevronRight size={14} />
               </button>
@@ -1282,16 +1294,14 @@ export function HomePage({
                     ) : (
                       <div className="pl-cover tr-cover-empty"><IconMusic size={34} /></div>
                     )}
-                    <button
-                      className={`quick-play-fab ${isPlPlaying ? 'playing' : ''}`}
-                      title={isPlPlaying ? `Пауза «${pl.title}»` : `Слушать «${pl.title}»`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onPlayPlaylistNow(pl);
-                      }}
-                    >
-                      {isPlPlaying ? <IconPause size={18} /> : <IconPlay size={18} />}
-                    </button>
+                    <PlaylistCoverOverlay
+                      playlist={pl}
+                      isPlaying={isPlPlaying}
+                      isSaved={savedPlaylistKeys?.has(pl.key) ?? Boolean(pl.isFollowing)}
+                      onPlayNow={onPlayPlaylistNow}
+                      onToggleSave={onToggleSavePlaylist}
+                      onShare={onSharePlaylist}
+                    />
                   </div>
                   <div className="pl-title">{pl.title}</div>
                   <div className="pl-sub">{pl.authorName || pl.subtitle || `${pl.totalCount || 0} треков`}</div>
@@ -1657,17 +1667,14 @@ export function HomePage({
                           ) : (
                             <div className="pl-cover tr-cover-empty"><IconMusic size={34} /></div>
                           )}
-                          <button
-                            type="button"
-                            className={`quick-play-fab ${isPlPlaying ? 'playing' : ''}`}
-                            title={isPlPlaying ? `Пауза «${pl.title}»` : `Слушать «${pl.title}»`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onPlayPlaylistNow(pl);
-                            }}
-                          >
-                            {isPlPlaying ? <IconPause size={18} /> : <IconPlay size={18} />}
-                          </button>
+                          <PlaylistCoverOverlay
+                            playlist={pl}
+                            isPlaying={isPlPlaying}
+                            isSaved={savedPlaylistKeys?.has(pl.key) ?? Boolean(pl.isFollowing)}
+                            onPlayNow={onPlayPlaylistNow}
+                            onToggleSave={onToggleSavePlaylist}
+                            onShare={onSharePlaylist}
+                          />
                         </div>
                         <div className="pl-title">{pl.title}</div>
                         <div className="pl-sub">{pl.totalCount || 0} треков</div>

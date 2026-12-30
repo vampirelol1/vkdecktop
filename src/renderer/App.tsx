@@ -16,6 +16,7 @@ import type {
   AppUpdateInfo,
   AppUpdateProgress,
   AuthState,
+  AutoThemeMode,
   CustomPlaylist,
   DiscordStatus,
   EqSettings,
@@ -37,7 +38,7 @@ import type {
   WaveConfig,
 } from '../shared/types';
 import { ArtistLinks } from './components/ArtistLinks';
-import { ArtistPage } from './components/ArtistPage';
+import { ArtistPage, type ArtistSubview } from './components/ArtistPage';
 import { AudioVisualizer } from './components/AudioVisualizer';
 import { EqualizerModal } from './components/EqualizerModal';
 import { FocusNowPlaying } from './components/FocusNowPlaying';
@@ -85,6 +86,7 @@ import {
   IconShield,
   IconShuffle,
   IconSliders,
+  IconSnippet,
   IconThumbDown,
   IconTrash,
   IconUpload,
@@ -95,7 +97,9 @@ import { LoginScreen } from './components/LoginScreen';
 import { MiniPlayer } from './components/MiniPlayer';
 import { NowPlayingDrawer, type DrawerTab } from './components/NowPlayingDrawer';
 import { OverrideModal } from './components/OverrideModal';
-import { ShareCardModal } from './components/ShareCardModal';
+import { PlaylistCoverOverlay } from './components/PlaylistCoverOverlay';
+import { RecommendationsSettingsPage } from './components/RecommendationsSettingsPage';
+import { SnippetModal } from './components/SnippetModal';
 import { EMPTY_STATS, StatsPage, type ListeningStats, type PlayLogEntry } from './components/StatsPage';
 import { TrackContextMenu, type ContextMenuState } from './components/TrackContextMenu';
 import { TrackInfoModal } from './components/TrackInfoModal';
@@ -105,6 +109,7 @@ import { WaveSettingsModal, describeMixSettings } from './components/WaveSetting
 import { useAudioEngine } from './player/useAudioEngine';
 import { extractCoverAccent, extractCoverPalette } from './utils/coverColor';
 import { buildLibraryIndex, findLibraryMatch, isTrackInLibrary } from './utils/libraryMatch';
+import { getAlternateLayoutQuery } from './utils/layoutFix';
 import {
   findActiveLyricIndex,
   getSavedLyricOffset,
@@ -141,11 +146,14 @@ const DISLIKED_KEY = 'vexa_disliked_tracks';
 const DISLIKED_META_KEY = 'vexa_disliked_meta';
 
 type DislikedMetaMap = Record<string, { title: string; artist: string }>;
+type SearchTab = 'all' | 'tracks' | 'lyrics' | 'artists' | 'collections';
 type NavSnapshot = {
   page: AppPage;
   playlist: VkPlaylist | null;
   customPlId: string | null;
   artist: { name: string; id?: string } | null;
+  artistSubview: ArtistSubview;
+  searchTab: SearchTab;
 };
 
 function formatHoursShort(totalSec: number): string {
@@ -271,8 +279,6 @@ export function App() {
     const raw = readJsonStorage<PlayLogEntry[]>(PLAY_LOG_KEY, []);
     return Array.isArray(raw) ? raw.slice(-2000) : [];
   });
-  const [ambientSlots, setAmbientSlots] = useState<[string, string]>(['', '']);
-  const [activeAmbientSlot, setActiveAmbientSlot] = useState<0 | 1>(0);
   const [themes, setThemes] = useState<ThemeInfo[]>([]);
   const [auth, setAuth] = useState<AuthState>({ authenticated: false, loading: true, user: null, profile: 'kate' });
   const [page, setPage] = useState<AppPage>('home');
@@ -308,7 +314,7 @@ export function App() {
   }, [activeMixSession]);
   const [dynamicAccentHex, setDynamicAccentHex] = useState<string | null>(null);
   const [coverPalette, setCoverPalette] = useState<[string, string, string, string] | null>(null);
-  const [shareCardTrack, setShareCardTrack] = useState<VkTrack | null>(null);
+  const [snippetTrack, setSnippetTrack] = useState<VkTrack | null>(null);
   const [liveSearchOpen, setLiveSearchOpen] = useState(false);
   const [liveSearchLoading, setLiveSearchLoading] = useState(false);
   const [liveArtists, setLiveArtists] = useState<VkArtistSummary[]>([]);
@@ -346,8 +352,11 @@ export function App() {
   const [activeArtist, setActiveArtist] = useState<{ name: string; id?: string } | null>(null);
   const [artistProfile, setArtistProfile] = useState<VkArtistProfile | null>(null);
   const [artistLoading, setArtistLoading] = useState(false);
-  const [artistStack, setArtistStack] = useState<Array<{ name: string; id?: string }>>([]);
+  const [artistStack, setArtistStack] = useState<Array<{ name: string; id?: string; subview?: ArtistSubview }>>([]);
+  const [artistSubview, setArtistSubview] = useState<ArtistSubview>('main');
   const [artistReturnPage, setArtistReturnPage] = useState<AppPage>('home');
+  const activeArtistRef = useRef<{ name: string; id?: string } | null>(null);
+  const activePlaylistRef = useRef<VkPlaylist | null>(null);
 
   // Disliked tracks (persistent exclusion from VK Mix & similar lists)
   const [dislikedKeys, setDislikedKeys] = useState<Set<string>>(() => {
@@ -381,7 +390,16 @@ export function App() {
   const [searchAlbums, setSearchAlbums] = useState<VkPlaylist[]>([]);
   const [searchPlaylists, setSearchPlaylists] = useState<VkPlaylist[]>([]);
   const [searchCollectionsLoading, setSearchCollectionsLoading] = useState(false);
-  const [searchTab, setSearchTab] = useState<'all' | 'tracks' | 'artists' | 'collections'>('all');
+  const [searchTab, setSearchTab] = useState<SearchTab>('all');
+  const [searchLyricsTracks, setSearchLyricsTracks] = useState<VkTrack[]>([]);
+  const [searchLyricsOffset, setSearchLyricsOffset] = useState(0);
+  const [searchLyricsHasMore, setSearchLyricsHasMore] = useState(false);
+  const [searchLyricsLoading, setSearchLyricsLoading] = useState(false);
+  const [searchLayoutHint, setSearchLayoutHint] = useState<{
+    original: string;
+    corrected: string;
+    autoApplied: boolean;
+  } | null>(null);
 
   // Custom local playlists state
   const [customPlaylists, setCustomPlaylists] = useState<CustomPlaylist[]>(() =>
@@ -819,6 +837,58 @@ export function App() {
     styleEl.textContent = [ext?.css || '', settings.customCss || ''].filter(Boolean).join('\n');
   }, [settings, themes, dynamicAccentHex]);
 
+  // Automatic theme switching (System Windows 11 Light/Dark or Day/Night schedule)
+  useEffect(() => {
+    if (!settings || themes.length === 0) return;
+    const mode = settings.autoThemeMode || 'off';
+    if (mode === 'off') return;
+
+    const lightId = settings.autoThemeLight || 'vkx-light';
+    const darkId = settings.autoThemeDark || 'vkx-dark';
+    const dayHour = typeof settings.autoThemeDayHour === 'number' ? settings.autoThemeDayHour : 7;
+    const nightHour = typeof settings.autoThemeNightHour === 'number' ? settings.autoThemeNightHour : 21;
+
+    const pickTarget = (isDark: boolean): string | null => {
+      const want = isDark ? darkId : lightId;
+      return themes.some((t) => t.id === want) ? want : null;
+    };
+
+    const applyIfNeeded = (isDark: boolean) => {
+      const target = pickTarget(isDark);
+      if (target && target !== settings.activeTheme) {
+        void window.vkDesktop.updateSettings({ activeTheme: target }).then(setSettings);
+      }
+    };
+
+    if (mode === 'system') {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      applyIfNeeded(mq.matches);
+      const onChange = (ev: MediaQueryListEvent) => applyIfNeeded(ev.matches);
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+
+    if (mode === 'schedule') {
+      const checkSchedule = () => {
+        const h = new Date().getHours();
+        const isDay =
+          dayHour < nightHour ? h >= dayHour && h < nightHour : h >= dayHour || h < nightHour;
+        applyIfNeeded(!isDay);
+      };
+      checkSchedule();
+      const id = window.setInterval(checkSchedule, 30_000);
+      return () => window.clearInterval(id);
+    }
+  }, [
+    settings?.autoThemeMode,
+    settings?.autoThemeLight,
+    settings?.autoThemeDark,
+    settings?.autoThemeDayHour,
+    settings?.autoThemeNightHour,
+    settings?.activeTheme,
+    themes,
+  ]);
+
   // Extract vibrant accent color + 4-color gradient mesh palette from current track cover
   // Keep previous accent until new one resolves so --accent morphs smoothly without flashing blue!
   useEffect(() => {
@@ -920,7 +990,7 @@ export function App() {
     return () => document.removeEventListener('mousedown', onDown);
   }, [liveSearchOpen]);
 
-  // Smooth zero-jerk ping-pong ambient backdrop crossfade (waits for image decode before swapping!)
+  // Track previous cover briefly for smooth PlayerBar thumbnail crossfade
   useEffect(() => {
     const nextCover = engine.state.currentTrack?.coverUrl || '';
     const oldCover = activeCoverRef.current;
@@ -934,25 +1004,6 @@ export function App() {
       }, 650);
     }
     activeCoverRef.current = nextCover;
-    if (!nextCover) return;
-    let cancelled = false;
-    const img = new Image();
-    img.onload = () => {
-      if (cancelled) return;
-      setActiveAmbientSlot((cur) => {
-        const nextSlot: 0 | 1 = cur === 0 ? 1 : 0;
-        setAmbientSlots((prev) => {
-          const copy: [string, string] = [prev[0], prev[1]];
-          copy[nextSlot] = nextCover;
-          return copy;
-        });
-        return nextSlot;
-      });
-    };
-    img.src = nextCover;
-    return () => {
-      cancelled = true;
-    };
   }, [engine.state.currentTrack?.coverUrl]);
 
   // Single shared lyrics fetch for Drawer, Focus Mode & Mini-Player (custom LRC takes priority)
@@ -1091,7 +1142,6 @@ export function App() {
     sleepMenuOpen,
     contextMenu,
     liveSearchOpen,
-    shareCardTrack,
     miniMode,
     pushToast,
     toggleMiniMode: () => {},
@@ -1107,7 +1157,6 @@ export function App() {
   keyStateRef.current.sleepMenuOpen = sleepMenuOpen;
   keyStateRef.current.contextMenu = contextMenu;
   keyStateRef.current.liveSearchOpen = liveSearchOpen;
-  keyStateRef.current.shareCardTrack = shareCardTrack;
   keyStateRef.current.miniMode = miniMode;
   keyStateRef.current.pushToast = pushToast;
 
@@ -1233,6 +1282,11 @@ export function App() {
       setSearchArtists([]);
       setSearchAlbums([]);
       setSearchPlaylists([]);
+      setSearchLyricsTracks([]);
+      setSearchLyricsOffset(0);
+      setSearchLyricsHasMore(false);
+      setSearchLyricsLoading(false);
+      setSearchLayoutHint(null);
       setSearchCollectionsLoading(false);
       setSearchTab('all');
       setSearchOffset(0);
@@ -1241,6 +1295,7 @@ export function App() {
       setActiveArtist(null);
       setArtistProfile(null);
       setArtistStack([]);
+      setArtistSubview('main');
       setArtistReturnPage('home');
       setActiveMixSession(null);
       activeMixRef.current = null;
@@ -1604,26 +1659,72 @@ export function App() {
     }, 150);
   }, []);
 
+  const runSearchLyrics = useCallback(async (query: string, append = false) => {
+    if (append && searchLyricsLoading) return;
+    const q = (append ? submittedSearchQueryRef.current : query).trim();
+    if (!q) return;
+    const reqId = searchReqIdRef.current;
+    const epoch = authEpochRef.current;
+    setSearchLyricsLoading(true);
+    try {
+      const res = await window.vkDesktop.searchLyrics(q, append ? searchLyricsOffset : 0);
+      if (searchReqIdRef.current !== reqId || authEpochRef.current !== epoch) return;
+      setSearchLyricsTracks((prev) => (append ? dedupeTracks(prev, res.tracks) : res.tracks));
+      setSearchLyricsOffset(res.nextOffset);
+      setSearchLyricsHasMore(res.hasMore);
+    } catch {
+      if (searchReqIdRef.current === reqId && !append) {
+        setSearchLyricsTracks([]);
+        setSearchLyricsHasMore(false);
+      }
+    } finally {
+      if (searchReqIdRef.current === reqId && authEpochRef.current === epoch) {
+        setSearchLyricsLoading(false);
+      }
+    }
+  }, [searchLyricsLoading, searchLyricsOffset]);
+
   const runSearch = useCallback(
-    async (query: string, append = false) => {
+    async (query: string, append = false, skipAutoLayout = false) => {
       if (append && searchLoading) return;
       const q = (append ? submittedSearchQueryRef.current : query).trim();
       setPage('search');
       if (!q) return;
       const reqId = ++searchReqIdRef.current;
       const epoch = authEpochRef.current;
+      const alt = !append && !skipAutoLayout ? getAlternateLayoutQuery(q) : null;
       if (!append) {
         submittedSearchQueryRef.current = q;
         saveSearchQuery(q);
         setSearchArtists([]);
         setSearchAlbums([]);
         setSearchPlaylists([]);
+        setSearchLyricsTracks([]);
+        setSearchLyricsOffset(0);
+        setSearchLyricsHasMore(false);
+        setSearchLyricsLoading(true);
+        setSearchLayoutHint(null);
         setSearchCollectionsLoading(true);
-        void window.vkDesktop.searchArtists(q).then((artists) => {
+        void window.vkDesktop.searchArtists(q, 10).then((artists) => {
           if (searchReqIdRef.current === reqId && authEpochRef.current === epoch) {
             setSearchArtists(artists);
           }
         });
+        void window.vkDesktop
+          .searchLyrics(q, 0)
+          .then((lyRes) => {
+            if (searchReqIdRef.current === reqId && authEpochRef.current === epoch) {
+              setSearchLyricsTracks(lyRes.tracks ?? []);
+              setSearchLyricsOffset(lyRes.nextOffset ?? 0);
+              setSearchLyricsHasMore(Boolean(lyRes.hasMore));
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (searchReqIdRef.current === reqId && authEpochRef.current === epoch) {
+              setSearchLyricsLoading(false);
+            }
+          });
         void window.vkDesktop
           .searchCollections(q, 0)
           .then((col) => {
@@ -1643,6 +1744,41 @@ export function App() {
       const offset = append ? searchOffset : 0;
       const res = await window.vkDesktop.search(q, offset);
       if (searchReqIdRef.current !== reqId || authEpochRef.current !== epoch) return;
+
+      if (!append && alt && res.tracks.length === 0) {
+        const altRes = await window.vkDesktop.search(alt, 0);
+        if (searchReqIdRef.current !== reqId || authEpochRef.current !== epoch) return;
+        if (altRes.tracks.length > 0) {
+          submittedSearchQueryRef.current = alt;
+          setSearchLayoutHint({ original: q, corrected: alt, autoApplied: true });
+          setSearchResults(altRes.tracks);
+          setSearchOffset(altRes.nextOffset);
+          setSearchHasMore(altRes.hasMore);
+          setSearchLoading(false);
+          void window.vkDesktop.searchArtists(alt, 10).then((artists) => {
+            if (searchReqIdRef.current === reqId && authEpochRef.current === epoch) {
+              setSearchArtists(artists);
+            }
+          });
+          void window.vkDesktop.searchLyrics(alt, 0).then((lyRes) => {
+            if (searchReqIdRef.current === reqId && authEpochRef.current === epoch) {
+              setSearchLyricsTracks(lyRes.tracks ?? []);
+              setSearchLyricsOffset(lyRes.nextOffset ?? 0);
+              setSearchLyricsHasMore(Boolean(lyRes.hasMore));
+            }
+          });
+          void window.vkDesktop.searchCollections(alt, 0).then((col) => {
+            if (searchReqIdRef.current === reqId && authEpochRef.current === epoch) {
+              setSearchAlbums(col.albums ?? []);
+              setSearchPlaylists(col.playlists ?? []);
+            }
+          });
+          return;
+        }
+      } else if (!append && alt && res.tracks.length < 4) {
+        setSearchLayoutHint({ original: q, corrected: alt, autoApplied: false });
+      }
+
       setSearchResults((prev) => (append ? dedupeTracks(prev, res.tracks) : res.tracks));
       setSearchOffset(res.nextOffset);
       setSearchHasMore(res.hasMore);
@@ -1657,15 +1793,16 @@ export function App() {
   };
 
   const openArtistCard = useCallback(
-    async (artistName: string, artistId?: string, pushHistory = true) => {
+    async (artistName: string, artistId?: string, pushHistory = true, restoreSubview: ArtistSubview = 'main') => {
       const clean = artistName.trim();
       if (!clean) return;
       if (pushHistory && page === 'artist' && activeArtist && activeArtist.name.toLowerCase() !== clean.toLowerCase()) {
-        setArtistStack((prev) => [...prev.slice(-8), activeArtist]);
+        setArtistStack((prev) => [...prev.slice(-8), { ...activeArtist, subview: artistSubview }]);
       } else if (page !== 'artist') {
         setArtistReturnPage(page);
         setArtistStack([]);
       }
+      setArtistSubview(restoreSubview);
       const reqId = ++artistReqIdRef.current;
       const cacheKey = (artistId || clean).toLowerCase();
       const cached = artistProfileCache.get(cacheKey);
@@ -1692,15 +1829,16 @@ export function App() {
       setArtistProfile(prof);
       setArtistLoading(false);
     },
-    [page, activeArtist]
+    [page, activeArtist, artistSubview]
   );
 
   const handleArtistBack = useCallback(() => {
     if (artistStack.length > 0) {
       const prev = artistStack[artistStack.length - 1];
       setArtistStack((s) => s.slice(0, -1));
-      void openArtistCard(prev.name, prev.id, false);
+      void openArtistCard(prev.name, prev.id, false, prev.subview ?? 'main');
     } else {
+      setArtistSubview('main');
       setPage(artistReturnPage);
     }
   }, [artistStack, artistReturnPage, openArtistCard]);
@@ -1898,6 +2036,14 @@ export function App() {
     pushToast('Подборка удалена', 'info');
   };
 
+  // Keep refs synced for Mouse4/Mouse5 snapshot restoration
+  useEffect(() => {
+    activeArtistRef.current = activeArtist;
+  }, [activeArtist]);
+  useEffect(() => {
+    activePlaylistRef.current = activePlaylist;
+  }, [activePlaylist]);
+
   // Save/restore Home scroll position & track navigation history for Mouse4/Mouse5
   useEffect(() => {
     const snap: NavSnapshot = {
@@ -1905,6 +2051,8 @@ export function App() {
       playlist: page === 'playlists' ? activePlaylist : null,
       customPlId: page === 'playlists' ? activeCustomPlId : null,
       artist: page === 'artist' ? activeArtist : null,
+      artistSubview: page === 'artist' ? artistSubview : 'main',
+      searchTab: page === 'search' ? searchTab : 'all',
     };
     const prevSnap = lastNavSnapshotRef.current;
     if (prevSnap && !isNavRestoringRef.current) {
@@ -1912,7 +2060,10 @@ export function App() {
         prevSnap.page === snap.page &&
         prevSnap.playlist?.key === snap.playlist?.key &&
         prevSnap.customPlId === snap.customPlId &&
-        prevSnap.artist?.name === snap.artist?.name;
+        prevSnap.artist?.name === snap.artist?.name &&
+        prevSnap.artist?.id === snap.artist?.id &&
+        prevSnap.artistSubview === snap.artistSubview &&
+        prevSnap.searchTab === snap.searchTab;
       if (!same) {
         navBackRef.current = [...navBackRef.current.slice(-24), prevSnap];
         navForwardRef.current = [];
@@ -1928,11 +2079,18 @@ export function App() {
       requestAnimationFrame(() => {
         stageRef.current?.scrollTo({ top: targetY, behavior: 'auto' });
       });
-    } else if (prevPage !== page || activePlaylist?.key || activeArtist?.name || activeCustomPlId) {
+    } else if (
+      prevPage !== page ||
+      activePlaylist?.key ||
+      activeArtist?.name ||
+      activeCustomPlId ||
+      prevSnap?.artistSubview !== snap.artistSubview ||
+      prevSnap?.searchTab !== snap.searchTab
+    ) {
       stageRef.current?.scrollTo({ top: 0, behavior: 'auto' });
     }
     setEditingPlId(null);
-  }, [page, activePlaylist, activeArtist, activeCustomPlId]);
+  }, [page, activePlaylist, activeArtist, activeCustomPlId, artistSubview, searchTab]);
 
   useEffect(() => {
     const applySnapshot = (snap: NavSnapshot) => {
@@ -1941,15 +2099,36 @@ export function App() {
         homeScrollTopRef.current = stageRef.current?.scrollTop ?? 0;
       }
       setPage(snap.page);
-      setActivePlaylist(snap.page === 'playlists' ? snap.playlist : null);
       setActiveCustomPlId(snap.page === 'playlists' ? snap.customPlId : null);
-      setActiveArtist(snap.page === 'artist' ? snap.artist : null);
-      if (snap.page === 'playlists' && snap.playlist) {
-        void openPlaylist(snap.playlist, false);
+      setSearchTab(snap.page === 'search' ? snap.searchTab : 'all');
+      setArtistSubview(snap.page === 'artist' ? snap.artistSubview : 'main');
+      if (snap.page === 'playlists') {
+        setActivePlaylist(snap.playlist);
+        if (snap.playlist && activePlaylistRef.current?.key !== snap.playlist.key) {
+          void openPlaylist(snap.playlist, false);
+        }
+      } else {
+        setActivePlaylist(null);
       }
       if (snap.page === 'artist' && snap.artist) {
-        void openArtistCard(snap.artist.name, snap.artist.id, false);
+        const curArtist = activeArtistRef.current;
+        const sameArtist =
+          Boolean(curArtist) &&
+          (snap.artist.id && curArtist!.id
+            ? snap.artist.id === curArtist!.id
+            : snap.artist.name.toLowerCase() === curArtist!.name.toLowerCase());
+        if (sameArtist) {
+          setActiveArtist(snap.artist);
+          setArtistSubview(snap.artistSubview);
+        } else {
+          void openArtistCard(snap.artist.name, snap.artist.id, false, snap.artistSubview);
+        }
+      } else {
+        setActiveArtist(null);
       }
+    };
+    const preventNavDefault = (e: globalThis.MouseEvent) => {
+      if (e.button === 3 || e.button === 4) e.preventDefault();
     };
     const onMouseUp = (e: globalThis.MouseEvent) => {
       if (e.button === 3) {
@@ -1968,8 +2147,14 @@ export function App() {
         }
       }
     };
+    window.addEventListener('mousedown', preventNavDefault);
+    window.addEventListener('auxclick', preventNavDefault);
     window.addEventListener('mouseup', onMouseUp);
-    return () => window.removeEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('mousedown', preventNavDefault);
+      window.removeEventListener('auxclick', preventNavDefault);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
 
@@ -2062,6 +2247,8 @@ export function App() {
     const reqId = ++playlistReqIdRef.current;
     setPlaylistLoading(true);
     if (!append) {
+      setPage('playlists');
+      setActiveCustomPlId(null);
       setActivePlaylist(pl);
       setPlaylistTracks([]);
       setPlaylistOffset(0);
@@ -2346,7 +2533,8 @@ export function App() {
     if (engine.state.duration <= 0) return;
     e.preventDefault();
     seekDragCleanupRef.current?.();
-    setScrubRatio(ratioFromSeekClientX(e.clientX));
+    const initialRatio = ratioFromSeekClientX(e.clientX);
+    setScrubRatio(initialRatio);
 
     const onMove = (ev: globalThis.PointerEvent) => {
       setScrubRatio(ratioFromSeekClientX(ev.clientX));
@@ -2359,12 +2547,25 @@ export function App() {
     };
     const onUp = (ev: globalThis.PointerEvent) => {
       const finalRatio = ratioFromSeekClientX(ev.clientX);
+      const rect = seekBarRef.current?.getBoundingClientRect();
+      const inside =
+        Boolean(rect) &&
+        ev.clientX >= rect!.left &&
+        ev.clientX <= rect!.right &&
+        ev.clientY >= rect!.top &&
+        ev.clientY <= rect!.bottom;
+      if (inside && rect) {
+        setSeekHover({ ratio: finalRatio, x: finalRatio * rect.width });
+      } else {
+        setSeekHover(null);
+      }
       setScrubRatio(null);
       engine.seek(finalRatio);
       cleanup();
     };
     const onCancel = () => {
       setScrubRatio(null);
+      setSeekHover(null);
       cleanup();
     };
     seekDragCleanupRef.current = cleanup;
@@ -2381,6 +2582,39 @@ export function App() {
     setSeekHover({ ratio, x: e.clientX - rect.left });
   };
 
+  const savedPlaylistKeys = useMemo(() => new Set(playlists.map((p) => p.key)), [playlists]);
+
+  const handleToggleSavePlaylist = useCallback(
+    async (pl: VkPlaylist) => {
+      const saved = savedPlaylistKeys.has(pl.key);
+      try {
+        const res = saved
+          ? await window.vkDesktop.deletePlaylist(pl.ownerId, pl.playlistId)
+          : await window.vkDesktop.followPlaylist(pl.ownerId, pl.playlistId, pl.accessHash);
+        if (res.ok) {
+          pushToast(saved ? 'Удалено из «Плейлистов»' : 'Добавлено в «Плейлисты» VK', saved ? 'info' : 'ok');
+          void loadPlaylists();
+        } else {
+          pushToast(res.error || 'Не удалось обновить плейлист', 'err');
+        }
+      } catch {
+        pushToast('Ошибка при обновлении плейлиста', 'err');
+      }
+    },
+    [savedPlaylistKeys, pushToast, loadPlaylists]
+  );
+
+  const handleSharePlaylist = useCallback(
+    (pl: VkPlaylist) => {
+      const kind = pl.albumType === 'album' ? 'album' : 'playlist';
+      const url = `https://vk.com/music/${kind}/${pl.ownerId}_${pl.playlistId}${pl.accessHash ? `_${pl.accessHash}` : ''}`;
+      void navigator.clipboard?.writeText(url).then(() => {
+        pushToast('Ссылка скопирована', 'ok');
+      });
+    },
+    [pushToast]
+  );
+
   const collapsed = Boolean(settings?.sidebarCollapsed);
   const progress =
     scrubRatio !== null
@@ -2395,6 +2629,7 @@ export function App() {
     page === 'playlists' ||
     page === 'search' ||
     page === 'recoms' ||
+    page === 'recoms-settings' ||
     page === 'popular' ||
     page === 'artist';
 
@@ -2402,6 +2637,9 @@ export function App() {
   const yMatchable = Number(fck?.yandexMeta?.matchable ?? 0);
   const yTotal = Number(fck?.yandexMeta?.total ?? remoteCount) || 0;
   const yError = typeof fck?.yandexMeta?.error === 'string' ? fck.yandexMeta.error : '';
+  const yNeedsToken =
+    Boolean(yError) &&
+    (fck?.yandexMeta?.authError === true || /HTTP\s*(?:401|403)\b/.test(yError));
 
   const sleepLabel =
     engine.state.sleepMode === 'track'
@@ -2457,16 +2695,6 @@ export function App() {
       onDragLeave={handleDragLeave}
       onDrop={(e) => void handleDropFiles(e)}
     >
-      <div
-        className={`ambient-backdrop ${page !== 'home' && activeAmbientSlot === 0 && ambientSlots[0] ? 'visible' : ''}`}
-        style={ambientSlots[0] ? { backgroundImage: `url("${ambientSlots[0]}")` } : undefined}
-        aria-hidden="true"
-      />
-      <div
-        className={`ambient-backdrop ${page !== 'home' && activeAmbientSlot === 1 && ambientSlots[1] ? 'visible' : ''}`}
-        style={ambientSlots[1] ? { backgroundImage: `url("${ambientSlots[1]}")` } : undefined}
-        aria-hidden="true"
-      />
       {dragActive && (
         <div className="drop-overlay">
           <div className="drop-card">
@@ -2917,6 +3145,10 @@ export function App() {
               onResetMixSettings={resetMixSettings}
               onTogglePlayPause={engine.togglePlayPause}
               onOpenWaveModal={() => setWaveModalOpen(true)}
+              onOpenRecomsSettings={() => {
+                homeScrollTopRef.current = stageRef.current?.scrollTop ?? 0;
+                setPage('recoms-settings');
+              }}
               onNavigate={(nextPage) => {
                 homeScrollTopRef.current = stageRef.current?.scrollTop ?? 0;
                 setPage(nextPage);
@@ -2934,6 +3166,9 @@ export function App() {
                 void openPlaylist(pl, false);
               }}
               onPlayPlaylistNow={(pl) => void playPlaylistNow(pl)}
+              savedPlaylistKeys={savedPlaylistKeys}
+              onToggleSavePlaylist={(pl) => void handleToggleSavePlaylist(pl)}
+              onSharePlaylist={handleSharePlaylist}
               onOpenCustomPlaylist={(plId) => {
                 setActivePlaylist(null);
                 setActiveCustomPlId(plId);
@@ -3036,6 +3271,7 @@ export function App() {
                     downloadingKeys={downloadingKeys}
                     onPlay={playTracks}
                     onOverride={setOverrideTarget}
+                    onOpenSnippet={setSnippetTrack}
                     onDownload={(t) => void handleDownload(t)}
                     onAddOrDelete={(t) => void handleAddOrDelete(t, 'library')}
                     onArtistClick={handleArtistClick}
@@ -3244,6 +3480,7 @@ export function App() {
                     downloadingKeys={downloadingKeys}
                     onPlay={(list, idx) => playTracks(list, idx, activePlaylist.key)}
                     onOverride={setOverrideTarget}
+                    onOpenSnippet={setSnippetTrack}
                     onDownload={(t) => void handleDownload(t)}
                     onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
                     customPlaylists={customPlaylists}
@@ -3413,6 +3650,7 @@ export function App() {
                         onBulkAddToCustomPlaylist={handleBulkAddToCustomPlaylist}
                         onBulkAddToVkPlaylist={(pl, ts) => void handleBulkAddToVkPlaylist(pl, ts)}
                         onOverride={setOverrideTarget}
+                        onOpenSnippet={setSnippetTrack}
                         onDownload={(t) => void handleDownload(t)}
                         onAddOrDelete={(t) => removeTrackFromCustomPlaylist(activeCustomPlaylist.id, t.key)}
                         onArtistClick={handleArtistClick}
@@ -3561,17 +3799,14 @@ export function App() {
                                 ) : (
                                   <div className="pl-cover tr-cover-empty"><IconPlaylists size={28} /></div>
                                 )}
-                                <button
-                                  type="button"
-                                  className={`quick-play-fab ${isPlPlaying ? 'playing' : ''}`}
-                                  title={isPlPlaying ? `Пауза «${pl.title}»` : `Слушать «${pl.title}»`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void playPlaylistNow(pl);
-                                  }}
-                                >
-                                  {isPlPlaying ? <IconPause size={18} /> : <IconPlay size={18} />}
-                                </button>
+                                <PlaylistCoverOverlay
+                                  playlist={pl}
+                                  isPlaying={isPlPlaying}
+                                  isSaved={savedPlaylistKeys.has(pl.key)}
+                                  onPlayNow={(p) => void playPlaylistNow(p)}
+                                  onToggleSave={(p) => void handleToggleSavePlaylist(p)}
+                                  onShare={handleSharePlaylist}
+                                />
                               </div>
                               <div className="pl-title">{pl.title}</div>
                               <div className="pl-sub">{pl.authorName || `${pl.totalCount} треков`}</div>
@@ -3624,7 +3859,40 @@ export function App() {
                   </button>
                 </div>
               )}
-              {(searchResults.length > 0 || searchArtists.length > 0 || searchAlbums.length > 0 || searchPlaylists.length > 0 || searchLoading) && (
+              {searchLayoutHint && (
+                <div className="search-layout-banner">
+                  {searchLayoutHint.autoApplied ? (
+                    <>
+                      <span>Показаны результаты для «<b>{searchLayoutHint.corrected}</b>»</span>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => {
+                          setSearchQuery(searchLayoutHint.original);
+                          void runSearch(searchLayoutHint.original, false, true);
+                        }}
+                      >
+                        Искать «{searchLayoutHint.original}»
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span>Возможно, вы имели в виду:</span>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => {
+                          setSearchQuery(searchLayoutHint.corrected);
+                          void runSearch(searchLayoutHint.corrected, false, true);
+                        }}
+                      >
+                        «{searchLayoutHint.corrected}»
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+              {(searchResults.length > 0 || searchLyricsTracks.length > 0 || searchArtists.length > 0 || searchAlbums.length > 0 || searchPlaylists.length > 0 || searchLoading) && (
                 <div className="search-tabs" role="tablist" aria-label="Разделы поиска">
                   <button
                     type="button"
@@ -3640,6 +3908,15 @@ export function App() {
                   >
                     Треки{searchResults.length > 0 ? ` (${searchResults.length})` : ''}
                   </button>
+                  {(searchLyricsTracks.length > 0 || searchTab === 'lyrics') && (
+                    <button
+                      type="button"
+                      className={`search-tab ${searchTab === 'lyrics' ? 'active' : ''}`}
+                      onClick={() => setSearchTab('lyrics')}
+                    >
+                      В тексте{searchLyricsTracks.length > 0 ? ` (${searchLyricsTracks.length})` : ''}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`search-tab ${searchTab === 'artists' ? 'active' : ''}`}
@@ -3661,6 +3938,49 @@ export function App() {
               )}
               {searchLoading && searchResults.length === 0 && searchArtists.length === 0 ? (
                 <div className="empty-state">Поиск...</div>
+              ) : searchTab === 'lyrics' ? (
+                searchLyricsLoading && searchLyricsTracks.length === 0 ? (
+                  <div className="empty-state">Ищем совпадения в текстах...</div>
+                ) : searchLyricsTracks.length === 0 ? (
+                  <div className="empty-state">Совпадений в текстах не найдено</div>
+                ) : (
+                  <>
+                    <TrackList
+                      tracks={searchLyricsTracks}
+                      currentKey={engine.state.currentTrack?.key ?? null}
+                      isPlaying={engine.state.isPlaying}
+                      markReplaced={markReplaced}
+                      libraryKeys={myTrackKeys}
+                      isTrackInLibrary={checkInLibrary}
+                      downloadingKeys={downloadingKeys}
+                      onPlay={playTracks}
+                      onOverride={setOverrideTarget}
+                      onOpenSnippet={setSnippetTrack}
+                      onDownload={(t) => void handleDownload(t)}
+                      onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
+                      customPlaylists={customPlaylists}
+                      editableVkPlaylists={editableVkPlaylists}
+                      onBulkAddToQueue={handleBulkAddToQueue}
+                      onBulkDownload={(ts) => void handleBatchDownload(ts)}
+                      onBulkAddOrDelete={(ts, m) => void handleBulkAddOrDelete(ts, m)}
+                      onBulkAddToCustomPlaylist={handleBulkAddToCustomPlaylist}
+                      onBulkAddToVkPlaylist={(pl, ts) => void handleBulkAddToVkPlaylist(pl, ts)}
+                      onArtistClick={handleArtistClick}
+                      onContextMenu={(t, x, y) => openContextMenu(t, x, y, 'external')}
+                      mode="external"
+                    />
+                    {searchLyricsHasMore && (
+                      <button
+                        className="btn"
+                        style={{ alignSelf: 'center' }}
+                        disabled={searchLyricsLoading}
+                        onClick={() => void runSearchLyrics(submittedSearchQueryRef.current, true)}
+                      >
+                        {searchLyricsLoading ? 'Загрузка...' : 'Показать ещё'}
+                      </button>
+                    )}
+                  </>
+                )
               ) : searchTab === 'artists' ? (
                 searchArtists.length === 0 ? (
                   <div className="empty-state">Артисты не найдены</div>
@@ -3720,17 +4040,14 @@ export function App() {
                                 ) : (
                                   <div className="artist-release-cover fallback"><IconPlaylists size={28} /></div>
                                 )}
-                                <button
-                                  type="button"
-                                  className="quick-play-fab"
-                                  title={`Слушать «${pl.title}»`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void playPlaylistNow(pl);
-                                  }}
-                                >
-                                  <IconPlay size={16} />
-                                </button>
+                                <PlaylistCoverOverlay
+                                  playlist={pl}
+                                  isPlaying={playingPlaylistKey === pl.key && engine.state.isPlaying}
+                                  isSaved={savedPlaylistKeys.has(pl.key) || Boolean(pl.isFollowing)}
+                                  onPlayNow={(p) => void playPlaylistNow(p)}
+                                  onToggleSave={(p) => void handleToggleSavePlaylist(p)}
+                                  onShare={handleSharePlaylist}
+                                />
                               </div>
                               <div className="artist-release-title-row">
                                 <span className="artist-release-title">{pl.title}</span>
@@ -3771,17 +4088,14 @@ export function App() {
                                 ) : (
                                   <div className="artist-release-cover fallback"><IconPlaylists size={28} /></div>
                                 )}
-                                <button
-                                  type="button"
-                                  className="quick-play-fab"
-                                  title={`Слушать «${pl.title}»`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void playPlaylistNow(pl);
-                                  }}
-                                >
-                                  <IconPlay size={16} />
-                                </button>
+                                <PlaylistCoverOverlay
+                                  playlist={pl}
+                                  isPlaying={playingPlaylistKey === pl.key && engine.state.isPlaying}
+                                  isSaved={savedPlaylistKeys.has(pl.key) || Boolean(pl.isFollowing)}
+                                  onPlayNow={(p) => void playPlaylistNow(p)}
+                                  onToggleSave={(p) => void handleToggleSavePlaylist(p)}
+                                  onShare={handleSharePlaylist}
+                                />
                               </div>
                               <div className="artist-release-title-row">
                                 <span className="artist-release-title">{pl.title}</span>
@@ -3860,6 +4174,69 @@ export function App() {
                       </div>
                     </section>
                   )}
+                  {searchTab === 'all' && searchLyricsTracks.length > 0 && (
+                    <section className="vk-lyrics-search-card">
+                      <div className="vk-lyrics-search-head">
+                        <h2>Найдено в тексте</h2>
+                        <button
+                          type="button"
+                          className="vk-lyrics-show-all"
+                          onClick={() => setSearchTab('lyrics')}
+                        >
+                          <span>Показать все</span>
+                          <IconChevronRight size={14} />
+                        </button>
+                      </div>
+                      <div className="vk-lyrics-search-grid">
+                        {searchLyricsTracks.slice(0, 18).map((t, i) => {
+                          const active = engine.state.currentTrack?.key === t.key;
+                          return (
+                            <div
+                              key={`lyr-${t.key}`}
+                              className={`vk-lyrics-row ${active ? 'active' : ''}`}
+                              onClick={() => playTracks(searchLyricsTracks, i)}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                openContextMenu(t, e.clientX, e.clientY, 'external');
+                              }}
+                            >
+                              <div className="vk-lyrics-cover-wrap">
+                                {t.coverUrl ? (
+                                  <img className="vk-lyrics-cover" src={t.thumbUrl || t.coverUrl} alt="" loading="lazy" />
+                                ) : (
+                                  <div className="vk-lyrics-cover fallback"><IconMusic size={18} /></div>
+                                )}
+                                <span className="vk-lyrics-play-ov">
+                                  {active && engine.state.isPlaying ? <IconPause size={16} /> : <IconPlay size={16} />}
+                                </span>
+                              </div>
+                              <div className="vk-lyrics-meta">
+                                <div className="vk-lyrics-title-line">
+                                  <span className="vk-lyrics-title">{t.title}</span>
+                                  {t.isReplaced && markReplaced && <span className="tr-replaced-mark">⇄</span>}
+                                  {t.isExplicit && <span className="explicit-badge sm">E</span>}
+                                </div>
+                                <div className="vk-lyrics-artist" onClick={(e) => e.stopPropagation()}>
+                                  <ArtistLinks track={t} onArtistClick={handleArtistClick} />
+                                </div>
+                              </div>
+                              <div className="vk-lyrics-right" onClick={(e) => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  className="tr-action-btn"
+                                  title="Открыть сниппет"
+                                  onClick={() => setSnippetTrack(t)}
+                                >
+                                  <IconSnippet size={14} />
+                                </button>
+                                <span className="vk-lyrics-dur">{formatTime(t.duration)}</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
                   <TrackList
                     tracks={searchResults}
                     currentKey={engine.state.currentTrack?.key ?? null}
@@ -3870,6 +4247,7 @@ export function App() {
                     downloadingKeys={downloadingKeys}
                     onPlay={playTracks}
                     onOverride={setOverrideTarget}
+                    onOpenSnippet={setSnippetTrack}
                     onDownload={(t) => void handleDownload(t)}
                     onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
                     customPlaylists={customPlaylists}
@@ -3916,6 +4294,7 @@ export function App() {
                     downloadingKeys={downloadingKeys}
                     onPlay={playTracks}
                     onOverride={setOverrideTarget}
+                    onOpenSnippet={setSnippetTrack}
                     onDownload={(t) => void handleDownload(t)}
                     onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
                     customPlaylists={customPlaylists}
@@ -3962,6 +4341,7 @@ export function App() {
                     downloadingKeys={downloadingKeys}
                     onPlay={playTracks}
                     onOverride={setOverrideTarget}
+                    onOpenSnippet={setSnippetTrack}
                     onDownload={(t) => void handleDownload(t)}
                     onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
                     customPlaylists={customPlaylists}
@@ -4044,6 +4424,7 @@ export function App() {
                   downloadingKeys={downloadingKeys}
                   onPlay={playTracks}
                   onOverride={setOverrideTarget}
+                  onOpenSnippet={setSnippetTrack}
                   onDownload={(t) => void handleDownload(t)}
                   onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
                   customPlaylists={customPlaylists}
@@ -4059,6 +4440,16 @@ export function App() {
                 />
               )}
             </div>
+          ) : page === 'recoms-settings' ? (
+            <RecommendationsSettingsPage
+              key="page-recoms-settings"
+              onBack={() => setPage('home')}
+              onNotify={pushToast}
+              onSaved={() => {
+                void loadRecoms(false);
+                setPage('home');
+              }}
+            />
           ) : page === 'artist' && activeArtist ? (
             <ArtistPage
               key={`artist-${activeArtist.id || activeArtist.name}`}
@@ -4083,17 +4474,23 @@ export function App() {
               profile={artistProfile}
               loading={artistLoading}
               canGoBack={artistStack.length > 0}
+              subview={artistSubview}
+              onSubviewChange={setArtistSubview}
               libraryTracks={myTracks}
               libraryKeys={myTrackKeys}
               isTrackInLibrary={checkInLibrary}
               downloadingKeys={downloadingKeys}
               currentKey={engine.state.currentTrack?.key ?? null}
+              currentTrack={engine.state.currentTrack}
               isPlaying={engine.state.isPlaying}
+              playingPlaylistKey={playingPlaylistKey}
+              savedPlaylistKeys={savedPlaylistKeys}
               markReplaced={markReplaced}
               customPlaylists={customPlaylists}
               editableVkPlaylists={editableVkPlaylists}
               onBack={handleArtistBack}
               onPlay={playTracks}
+              onTogglePlayPause={engine.togglePlayPause}
               onShuffle={shuffleTracks}
               onStartArtistMix={(n, id) => void handleStartArtistMix(n, id)}
               onStartRadio={(t) => void startTrackRadio(t)}
@@ -4105,8 +4502,11 @@ export function App() {
                 void openPlaylist(album, false);
               }}
               onPlayAlbumNow={(album) => void playPlaylistNow(album)}
+              onToggleSavePlaylist={(album) => void handleToggleSavePlaylist(album)}
+              onSharePlaylist={handleSharePlaylist}
               onOpenArtist={handleArtistClick}
               onOverride={setOverrideTarget}
+              onOpenSnippet={setSnippetTrack}
               onDownload={(t) => void handleDownload(t)}
               onAddOrDelete={(t) => void handleAddOrDelete(t, checkInLibrary(t) ? 'library' : 'external')}
               onContextMenu={(t, x, y) => openContextMenu(t, x, y, checkInLibrary(t) ? 'library' : 'external')}
@@ -4182,6 +4582,7 @@ export function App() {
                   markReplaced={markReplaced}
                   onPlay={playTracks}
                   onOverride={setOverrideTarget}
+                  onOpenSnippet={setSnippetTrack}
                   onAddOrDelete={(t) => void handleAddOrDelete(t, 'offline')}
                   onArtistClick={handleArtistClick}
                   onContextMenu={(t, x, y) => openContextMenu(t, x, y, 'offline')}
@@ -4239,24 +4640,38 @@ export function App() {
                         </div>
                       </div>
 
-                      <div className="m3-item m3-stack-row">
-                        <div className="m3-row-text">
-                          <span className="m3-row-title">OAuth-токен Яндекс Музыки</span>
-                          <span className="m3-row-sub">Опционально для расширенного поиска совпадений</span>
+                      {yNeedsToken && (
+                        <div className="m3-item m3-stack-row">
+                          <div className="m3-row-text">
+                            <span className="m3-row-title">OAuth-токен Яндекс Музыки</span>
+                            <span className="m3-row-sub">
+                              Яндекс не отдаёт названия без входа — вставьте OAuth-токен и нажмите «Обновить базу»
+                            </span>
+                          </div>
+                          <div className="m3-inline-input">
+                            <input
+                              className="m3-input"
+                              type="password"
+                              placeholder="Вставьте токен..."
+                              value={tokenDraft}
+                              onChange={(e) => setTokenDraft(e.target.value)}
+                            />
+                            <M3Button
+                              variant="tonal"
+                              onClick={() =>
+                                void handleFckToggle({ yandexToken: tokenDraft.trim() }).then(() => {
+                                  pushToast(
+                                    tokenDraft.trim() ? 'Токен сохранён — нажмите «Обновить базу»' : 'Токен удалён',
+                                    'ok'
+                                  );
+                                })
+                              }
+                            >
+                              Сохранить
+                            </M3Button>
+                          </div>
                         </div>
-                        <div className="m3-inline-input">
-                          <input
-                            className="m3-input"
-                            type="password"
-                            placeholder="Вставьте токен..."
-                            value={tokenDraft}
-                            onChange={(e) => setTokenDraft(e.target.value)}
-                          />
-                          <M3Button variant="tonal" onClick={() => void handleFckToggle({ yandexToken: tokenDraft.trim() })}>
-                            Сохранить
-                          </M3Button>
-                        </div>
-                      </div>
+                      )}
                     </M3ListGroup>
                   </section>
                 </div>
@@ -4359,7 +4774,12 @@ export function App() {
                             key={t.id}
                             type="button"
                             className={`m3-item m3-theme-row ${active ? 'active' : ''}`}
-                            onClick={() => void updateSettings({ activeTheme: t.id })}
+                            onClick={() =>
+                              void updateSettings({
+                                activeTheme: t.id,
+                                autoThemeMode: 'off',
+                              })
+                            }
                           >
                             <span className={`m3-radio-dot ${active ? 'active' : ''}`} aria-hidden="true" />
                             <div className="m3-row-text">
@@ -4374,6 +4794,97 @@ export function App() {
                           </button>
                         );
                       })}
+                    </M3ListGroup>
+                  </section>
+
+                  <section className="m3-section">
+                    <M3SectionHeader>Автосмена темы</M3SectionHeader>
+                    <M3ListGroup>
+                      <div className="m3-item m3-stack-row">
+                        <div className="m3-row-text">
+                          <span className="m3-row-title">Режим переключения</span>
+                          <span className="m3-row-sub">Синхронизация с темой Windows 11 или по расписанию</span>
+                        </div>
+                        <div className="auto-theme-seg">
+                          {([
+                            { id: 'off', label: 'Выкл' },
+                            { id: 'system', label: 'Как в Windows' },
+                            { id: 'schedule', label: 'По расписанию' },
+                          ] as Array<{ id: AutoThemeMode; label: string }>).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              className={`auto-theme-pill ${(settings.autoThemeMode || 'off') === opt.id ? 'active' : ''}`}
+                              onClick={() => void updateSettings({ autoThemeMode: opt.id })}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {(settings.autoThemeMode || 'off') !== 'off' && (
+                        <>
+                          <div className="m3-item m3-action-row">
+                            <div className="m3-row-text">
+                              <span className="m3-row-title">Светлая (дневная) тема</span>
+                            </div>
+                            <select
+                              className="auto-theme-select"
+                              value={settings.autoThemeLight || 'vkx-light'}
+                              onChange={(e) => void updateSettings({ autoThemeLight: e.target.value })}
+                            >
+                              {themes.map((t) => (
+                                <option key={`lt-${t.id}`} value={t.id}>{t.name}</option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="m3-item m3-action-row">
+                            <div className="m3-row-text">
+                              <span className="m3-row-title">Тёмная (ночная) тема</span>
+                            </div>
+                            <select
+                              className="auto-theme-select"
+                              value={settings.autoThemeDark || 'vkx-dark'}
+                              onChange={(e) => void updateSettings({ autoThemeDark: e.target.value })}
+                            >
+                              {themes.map((t) => (
+                                <option key={`dk-${t.id}`} value={t.id}>{t.name}</option>
+                              ))}
+                            </select>
+                          </div>
+                        </>
+                      )}
+                      {(settings.autoThemeMode || 'off') === 'schedule' && (
+                        <div className="m3-item m3-action-row">
+                          <div className="m3-row-text">
+                            <span className="m3-row-title">Часы переключения</span>
+                            <span className="m3-row-sub">День с {String(settings.autoThemeDayHour ?? 7).padStart(2, '0')}:00 · Ночь с {String(settings.autoThemeNightHour ?? 21).padStart(2, '0')}:00</span>
+                          </div>
+                          <div className="auto-theme-hours">
+                            <select
+                              className="auto-theme-select sm"
+                              aria-label="Начало дня"
+                              value={settings.autoThemeDayHour ?? 7}
+                              onChange={(e) => void updateSettings({ autoThemeDayHour: Number(e.target.value) })}
+                            >
+                              {Array.from({ length: 24 }).map((_, h) => (
+                                <option key={`dh-${h}`} value={h}>{String(h).padStart(2, '0')}:00</option>
+                              ))}
+                            </select>
+                            <span>—</span>
+                            <select
+                              className="auto-theme-select sm"
+                              aria-label="Начало ночи"
+                              value={settings.autoThemeNightHour ?? 21}
+                              onChange={(e) => void updateSettings({ autoThemeNightHour: Number(e.target.value) })}
+                            >
+                              {Array.from({ length: 24 }).map((_, h) => (
+                                <option key={`nh-${h}`} value={h}>{String(h).padStart(2, '0')}:00</option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      )}
                     </M3ListGroup>
                   </section>
 
@@ -4797,11 +5308,14 @@ export function App() {
               {!engine.state.currentTrack?.isRadio && (
                 <span className="pb-seek-thumb" style={{ left: `${progress * 100}%` }} />
               )}
-              {seekHover && !engine.state.currentTrack?.isRadio && (
-                <span className="seek-tooltip" style={{ left: seekHover.x }}>
-                  {formatTime(seekHover.ratio * engine.state.duration)}
-                </span>
-              )}
+              {(scrubRatio !== null || seekHover) && !engine.state.currentTrack?.isRadio && (() => {
+                const tipRatio = scrubRatio !== null ? scrubRatio : seekHover!.ratio;
+                return (
+                  <span className="seek-tooltip" style={{ left: `${tipRatio * 100}%` }}>
+                    {formatTime(tipRatio * engine.state.duration)}
+                  </span>
+                );
+              })()}
             </div>
             <span className="pb-time">{engine.state.currentTrack?.isRadio ? 'ЭФИР' : formatTime(engine.state.duration)}</span>
           </div>
@@ -4918,7 +5432,7 @@ export function App() {
             pushToast('Ссылка для отправки скопирована', 'ok');
           });
         }}
-        onOpenShareCard={(track) => setShareCardTrack(track)}
+        onOpenSnippet={setSnippetTrack}
         onDislike={handleDislikeTrack}
         onStartRadio={(track) => void startTrackRadio(track)}
         onOpenAlbum={(track) => {
@@ -5056,9 +5570,6 @@ export function App() {
         focusLayout={settings?.focusLayout ?? 'classic'}
         cinemaBeatGlow={settings?.cinemaBeatGlow !== false}
         onFocusLayoutChange={(next) => void updateSettings({ focusLayout: next })}
-        onOpenShareCard={() => {
-          if (engine.state.currentTrack) setShareCardTrack(engine.state.currentTrack);
-        }}
         getAnalyser={engine.getAnalyser}
         onClose={() => setFocusOpen(false)}
         onTogglePlay={engine.togglePlayPause}
@@ -5114,21 +5625,20 @@ export function App() {
         onSaved={() => void handleOverrideSaved()}
       />
 
-      <ShareCardModal
-        open={Boolean(shareCardTrack)}
-        track={shareCardTrack}
-        lyrics={
-          shareCardTrack && shareCardTrack.key === engine.state.currentTrack?.key
-            ? lyrics
-            : null
+      <SnippetModal
+        track={snippetTrack}
+        inLibrary={snippetTrack ? checkInLibrary(snippetTrack) : false}
+        isMainPlaying={engine.state.isPlaying}
+        onPauseMain={() => {
+          if (engine.state.isPlaying) engine.togglePlayPause();
+        }}
+        onResumeMain={() => {
+          if (!engine.state.isPlaying) engine.togglePlayPause();
+        }}
+        onToggleLibrary={(t) =>
+          void handleAddOrDelete(t, checkInLibrary(t) ? 'library' : 'external')
         }
-        palette={
-          shareCardTrack && shareCardTrack.key === engine.state.currentTrack?.key
-            ? coverPalette
-            : null
-        }
-        onClose={() => setShareCardTrack(null)}
-        onNotify={pushToast}
+        onClose={() => setSnippetTrack(null)}
       />
 
       <TooltipLayer />

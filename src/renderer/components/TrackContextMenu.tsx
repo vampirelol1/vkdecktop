@@ -12,6 +12,7 @@ import {
   IconQueueNext,
   IconRadio,
   IconShare,
+  IconSnippet,
   IconSwap,
   IconThumbDown,
   IconTrash,
@@ -32,7 +33,7 @@ interface Props {
   customPlaylists: CustomPlaylist[];
   onClose: () => void;
   onShare: (track: VkTrack) => void;
-  onOpenShareCard?: (track: VkTrack) => void;
+  onOpenSnippet?: (track: VkTrack) => void;
   onDislike: (track: VkTrack) => void;
   onStartRadio: (track: VkTrack) => void;
   onOpenAlbum: (track: VkTrack) => void;
@@ -54,7 +55,7 @@ export function TrackContextMenu({
   customPlaylists,
   onClose,
   onShare,
-  onOpenShareCard,
+  onOpenSnippet,
   onDislike,
   onStartRadio,
   onOpenAlbum,
@@ -165,10 +166,10 @@ export function TrackContextMenu({
         <span>Поделиться</span>
       </button>
 
-      {!isRadio && onOpenShareCard && (
-        <button className="vk-ctx-item" onClick={() => act(() => onOpenShareCard(menu.track))}>
-          <span className="vk-ctx-icon"><IconLink size={17} /></span>
-          <span>Карточка трека (PNG)</span>
+      {!isRadio && onOpenSnippet && (
+        <button className="vk-ctx-item" onClick={() => act(() => onOpenSnippet(menu.track))}>
+          <span className="vk-ctx-icon"><IconSnippet size={17} /></span>
+          <span>Открыть сниппет</span>
         </button>
       )}
 

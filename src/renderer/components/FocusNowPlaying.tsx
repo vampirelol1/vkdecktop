@@ -17,7 +17,6 @@ import {
   IconPlay,
   IconPrev,
   IconRepeat,
-  IconShare,
   IconShuffle,
   IconSwap,
   IconThumbDown,
@@ -55,7 +54,6 @@ interface Props {
   focusLayout: FocusLayout;
   cinemaBeatGlow: boolean;
   onFocusLayoutChange: (layout: FocusLayout) => void;
-  onOpenShareCard: () => void;
   getAnalyser: () => AnalyserNode | null;
   onClose: () => void;
   onTogglePlay: () => void;
@@ -113,7 +111,6 @@ export function FocusNowPlaying({
   focusLayout,
   cinemaBeatGlow,
   onFocusLayoutChange,
-  onOpenShareCard,
   getAnalyser,
   onClose,
   onTogglePlay,
@@ -301,7 +298,6 @@ export function FocusNowPlaying({
         onDislike={onDislike}
         onVolumeChange={onVolumeChange}
         onToggleMute={onToggleMute}
-        onOpenShareCard={onOpenShareCard}
         onArtistClick={onArtistClick}
         onPlayFromQueue={onPlayFromQueue}
         onMoveQueueItem={onMoveQueueItem}
@@ -515,9 +511,6 @@ export function FocusNowPlaying({
               </button>
               <button className="btn" onClick={() => onDownload(activeTrack)}>
                 <IconDownload size={14} /> Скачать
-              </button>
-              <button className="btn" title="Создать PNG-карточку трека" onClick={onOpenShareCard}>
-                <IconShare size={14} /> Карточка
               </button>
             </div>
           )}

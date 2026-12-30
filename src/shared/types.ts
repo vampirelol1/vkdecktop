@@ -1,5 +1,6 @@
 export type VkClientProfile = 'kate' | 'vk_android';
 export type PlayerBarStyle = 'classic' | 'capsule';
+export type AutoThemeMode = 'off' | 'system' | 'schedule';
 
 export interface DiscordRpcSettings {
   enabled: boolean;
@@ -52,6 +53,11 @@ export interface AppSettings {
   autoCheckUpdates: boolean;
   playerBarStyle?: PlayerBarStyle;
   capsuleDark?: boolean;
+  autoThemeMode?: AutoThemeMode;
+  autoThemeLight?: string;
+  autoThemeDark?: string;
+  autoThemeDayHour?: number;
+  autoThemeNightHour?: number;
   equalizer: EqSettings;
   discordRpc: DiscordRpcSettings;
 }
@@ -126,6 +132,12 @@ export interface VkArtistSummary {
   id?: string;
   name: string;
   photoUrl: string;
+}
+
+export interface VkRecomsArtistsResult {
+  suggested: VkArtistSummary[];
+  followed: VkArtistSummary[];
+  error?: string;
 }
 
 export interface VkAlbumRef {
@@ -259,6 +271,8 @@ export interface VkPlaylist {
   year?: number;
   albumType?: string;
   isExplicit?: boolean;
+  plays?: number;
+  isFollowing?: boolean;
 }
 
 export interface VkCatalogSectionMeta {
@@ -470,6 +484,7 @@ export type AppPage =
   | 'playlists'
   | 'search'
   | 'recoms'
+  | 'recoms-settings'
   | 'popular'
   | 'artist'
   | 'history'
@@ -534,6 +549,8 @@ export interface ShellApi {
     offset?: number
   ) => Promise<VkSectionResult>;
   search: (query: string, offset?: number) => Promise<VkSectionResult>;
+  searchLyrics: (query: string, offset?: number) => Promise<VkSectionResult>;
+  getRecommendationArtists: () => Promise<VkRecomsArtistsResult>;
   getRecommendations: (offset?: number) => Promise<VkSectionResult>;
   getPopular: (offset?: number) => Promise<VkSectionResult>;
   getArtistProfile: (name: string, artistId?: string) => Promise<VkArtistProfile>;
@@ -572,7 +589,7 @@ export interface ShellApi {
     ownerId: number,
     playlistId: number
   ) => Promise<{ ok: boolean; error?: string }>;
-  searchArtists: (query: string) => Promise<VkArtistSummary[]>;
+  searchArtists: (query: string, count?: number) => Promise<VkArtistSummary[]>;
   searchMusicVideo: (artist: string, title: string, duration: number) => Promise<VkVideoSearchResult>;
   pickLocalVideo: () => Promise<string | null>;
   translateLyrics: (lines: string[], targetLang?: string) => Promise<string[]>;

@@ -474,3 +474,26 @@ export const IconExternalLink = ({ size = 15 }: IconProps) => (
     <line x1="10" y1="14" x2="21" y2="3" />
   </svg>
 );
+
+export const IconSnippet = ({ size = 15 }: IconProps) => (
+  <svg {...p(size)}>
+    <rect x="3" y="5" width="11" height="14" rx="3" />
+    <path d="M14 6.5l5.2 1.4a2.5 2.5 0 0 1 1.7 3.1l-2.3 7.8a2.5 2.5 0 0 1-3.1 1.7l-1.5-.4" />
+  </svg>
+);
+
+export const IconHeadphones = ({ size = 14 }: IconProps) => (
+  <svg {...p(size)}>
+    <path d="M3 14v-2a9 9 0 0 1 18 0v2" />
+    <path d="M21 15a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3v5z" />
+    <path d="M3 15a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3v5z" />
+  </svg>
+);
+
+export const IconTracksCount = ({ size = 14 }: IconProps) => (
+  <svg {...p(size)}>
+    <line x1="4" y1="6" x2="20" y2="6" />
+    <line x1="4" y1="12" x2="15" y2="12" />
+    <line x1="4" y1="18" x2="11" y2="18" />
+  </svg>
+);

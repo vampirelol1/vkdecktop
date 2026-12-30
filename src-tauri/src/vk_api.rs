@@ -1380,6 +1380,8 @@ impl VkApiClient {
             year,
             album_type,
             is_explicit,
+            plays: raw.get("plays").and_then(|v| v.as_i64()).filter(|&n| n > 0),
+            is_following: raw.get("is_following").and_then(|v| v.as_bool()),
         }
     }
 
@@ -1495,6 +1497,46 @@ impl VkApiClient {
                     ("q", q.to_string()),
                     ("offset", offset.to_string()),
                     ("count", "100".into()),
+                    ("auto_complete", "1".into()),
+                    ("search_own", "1".into()),
+                ],
+            )
+            .await
+        {
+            Ok(res) => {
+                let items = res.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let tracks: Vec<VkTrack> = items.iter().map(|i| self.map_track(i, false)).collect();
+                let total = res.get("count").and_then(|v| v.as_i64()).unwrap_or(tracks.len() as i64);
+                let next_offset = offset + tracks.len() as i64;
+                VkSectionResult {
+                    tracks,
+                    playlists: Vec::new(),
+                    next_offset,
+                    has_more: next_offset < total,
+                    error: None,
+                }
+            }
+            Err(e) => VkSectionResult {
+                next_offset: offset,
+                error: Some(e),
+                ..Default::default()
+            },
+        }
+    }
+
+    pub async fn search_by_lyrics(&self, query: &str, offset: i64) -> VkSectionResult {
+        let q = query.trim();
+        if q.is_empty() {
+            return VkSectionResult::default();
+        }
+        match self
+            .call_method(
+                "audio.search",
+                &[
+                    ("q", q.to_string()),
+                    ("offset", offset.to_string()),
+                    ("count", "60".into()),
+                    ("lyrics", "1".into()),
                     ("auto_complete", "1".into()),
                     ("search_own", "1".into()),
                 ],
@@ -2647,6 +2689,8 @@ impl VkApiClient {
                             year: None,
                             album_type: Some("album".to_string()),
                             is_explicit: t.is_explicit,
+                            plays: None,
+                            is_following: None,
                         };
                         e.insert(pl.clone());
                         albums.push(pl);
@@ -2726,10 +2770,16 @@ impl VkApiClient {
         } else {
             "audio.unfollowArtist"
         };
-        let params = [("artist_id", artist_id.trim().to_string())];
-        match self.call_method_v(method, &params, "5.199").await {
+        let aid = artist_id.trim().to_string();
+        let params_primary = [("artist_id", aid.clone()), ("ref", "single_artist".to_string())];
+        match self.call_method_v(method, &params_primary, "5.199").await {
             Ok(_) => Ok(()),
-            Err(_) => self.call_method_v(method, &params, API_VERSION).await.map(|_| ()),
+            Err(_) => {
+                let params_fallback = [("artist_id", aid), ("ref", "artist".to_string())];
+                self.call_method_v(method, &params_fallback, API_VERSION)
+                    .await
+                    .map(|_| ())
+            }
         }
     }
 
@@ -3186,15 +3236,16 @@ impl VkApiClient {
         }
     }
 
-    pub async fn search_artists(&self, query: &str) -> Vec<crate::types::VkArtistSummary> {
+    pub async fn search_artists(&self, query: &str, count: usize) -> Vec<crate::types::VkArtistSummary> {
         let clean = query.trim();
         if clean.len() < 2 {
             return Vec::new();
         }
+        let req_count = count.clamp(1, 25);
         let Ok(res) = self
             .call_method(
                 "audio.searchArtists",
-                &[("q", clean.to_string()), ("count", "5".into())],
+                &[("q", clean.to_string()), ("count", req_count.to_string())],
             )
             .await
         else {
@@ -3205,7 +3256,7 @@ impl VkApiClient {
         };
         items
             .iter()
-            .take(4)
+            .take(req_count)
             .filter_map(|a| {
                 let name = a
                     .get("name")
@@ -3241,6 +3292,173 @@ impl VkApiClient {
                 })
             })
             .collect()
+    }
+
+    pub async fn get_recommendation_artists(&self) -> crate::types::VkRecomsArtistsResult {
+        use std::collections::HashSet;
+        let mut suggested: Vec<crate::types::VkArtistSummary> = Vec::new();
+        let mut followed: Vec<crate::types::VkArtistSummary> = Vec::new();
+        let mut seen_suggested: HashSet<String> = HashSet::new();
+        let mut seen_followed: HashSet<String> = HashSet::new();
+
+        let extract_artist_summary = |a: &Value| -> Option<(crate::types::VkArtistSummary, bool)> {
+            let name = a
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let id = a
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let mut photo_url = String::new();
+            if let Some(arr) = a.get("photo").and_then(|v| v.as_array()) {
+                let mut best_w = -1i64;
+                for p in arr {
+                    let w = p.get("width").and_then(|v| v.as_i64()).unwrap_or(0);
+                    if let Some(u) = p.get("url").and_then(|v| v.as_str()) {
+                        if w >= best_w {
+                            best_w = w;
+                            photo_url = u.to_string();
+                        }
+                    }
+                }
+            }
+            if photo_url.is_empty() {
+                photo_url = pick_largest_photo(Some(a));
+            }
+            let is_followed = a.get("is_followed").and_then(|v| v.as_bool()).unwrap_or(false);
+            Some((
+                crate::types::VkArtistSummary {
+                    id,
+                    name,
+                    photo_url,
+                },
+                is_followed,
+            ))
+        };
+
+        let push_artist = |list: &mut Vec<crate::types::VkArtistSummary>,
+                           seen: &mut HashSet<String>,
+                           item: crate::types::VkArtistSummary| {
+            let key = item
+                .id
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| item.name.to_lowercase());
+            if let Some(existing) = list.iter_mut().find(|e| {
+                let ek = e
+                    .id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| e.name.to_lowercase());
+                ek == key || e.name.to_lowercase() == item.name.to_lowercase()
+            }) {
+                if existing.photo_url.is_empty() && !item.photo_url.is_empty() {
+                    existing.photo_url = item.photo_url;
+                }
+                if existing.id.is_none() && item.id.is_some() {
+                    existing.id = item.id;
+                }
+                return;
+            }
+            let name_key = format!("n:{}", item.name.to_lowercase());
+            if seen.insert(key) && seen.insert(name_key) {
+                list.push(item);
+            }
+        };
+
+        // 1. Pull real artists from VK Audio catalog (main + explore sections)
+        let cat_res = self
+            .call_method_v("catalog.getAudio", &[("need_blocks", "1".into())], "5.199")
+            .await;
+        if let Ok(resp) = cat_res {
+            let collect_from_val = |root: &Value,
+                                    suggested: &mut Vec<crate::types::VkArtistSummary>,
+                                    followed: &mut Vec<crate::types::VkArtistSummary>,
+                                    seen_s: &mut HashSet<String>,
+                                    seen_f: &mut HashSet<String>| {
+                if let Some(arr) = root.get("artists").and_then(|v| v.as_array()) {
+                    for a in arr {
+                        if let Some((summary, is_fol)) = extract_artist_summary(a) {
+                            if is_fol {
+                                push_artist(followed, seen_f, summary.clone());
+                            }
+                            if !summary.photo_url.is_empty() {
+                                push_artist(suggested, seen_s, summary);
+                            }
+                        }
+                    }
+                }
+            };
+            collect_from_val(
+                &resp,
+                &mut suggested,
+                &mut followed,
+                &mut seen_suggested,
+                &mut seen_followed,
+            );
+            if let Some(catalog) = resp.get("catalog") {
+                collect_from_val(
+                    catalog,
+                    &mut suggested,
+                    &mut followed,
+                    &mut seen_suggested,
+                    &mut seen_followed,
+                );
+            }
+        }
+
+        // 2. Supplement with popular Russian & global VK artists if catalog had fewer than 25 with photos
+        let with_photo_count = suggested.iter().filter(|a| !a.photo_url.is_empty()).count();
+        if with_photo_count < 25 {
+            let seeds: &[&str] = &[
+                "ANNA ASTI",
+                "MACAN",
+                "Ramil'",
+                "Miyagi & Эндшпиль",
+                "JONY",
+                "Три дня дождя",
+                "Скриптонит",
+                "Баста",
+                "XOLIDAYBOY",
+                "Zivert",
+                "The Weeknd",
+                "INSTASAMKA",
+                "ЕГОР КРИД",
+                "Markul",
+                "МОТ",
+                "Xcho",
+                "Гио Пика",
+                "10AGE",
+                "Jah Khalib",
+                "OG Buda",
+                "MAYOT",
+                "SALUKI",
+                "Кишлак",
+                "Платина",
+                "Big Baby Tape",
+            ];
+            let futs = seeds.iter().map(|seed| async move {
+                let found = self.search_artists(seed, 2).await;
+                found
+                    .into_iter()
+                    .find(|a| !a.photo_url.is_empty())
+            });
+            let results = futures_util::future::join_all(futs).await;
+            for item in results.into_iter().flatten() {
+                push_artist(&mut suggested, &mut seen_suggested, item);
+            }
+        }
+
+        crate::types::VkRecomsArtistsResult {
+            suggested,
+            followed,
+            error: None,
+        }
     }
 
     pub async fn get_vk_lyrics(&self, lyrics_id: Option<i64>) -> VkLyricsResult {
@@ -3468,6 +3686,8 @@ impl VkApiClient {
                         year: None,
                         album_type: Some("audiobook".to_string()),
                         is_explicit: None,
+                        plays: None,
+                        is_following: None,
                     },
                 );
             }
@@ -3733,6 +3953,8 @@ impl VkApiClient {
                                 year: None,
                                 album_type: Some("podcast".to_string()),
                                 is_explicit: None,
+                                plays: None,
+                                is_following: None,
                             });
                         }
                     }
@@ -3771,6 +3993,8 @@ impl VkApiClient {
                                     year: None,
                                     album_type: Some("podcast".to_string()),
                                     is_explicit: None,
+                                    plays: None,
+                                    is_following: None,
                                 });
                             }
                         }

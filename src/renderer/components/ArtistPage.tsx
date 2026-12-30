@@ -31,8 +31,9 @@ import {
   IconUser,
 } from './Icons';
 import { TrackList } from './TrackList';
+import { PlaylistCoverOverlay } from './PlaylistCoverOverlay';
 
-type ArtistSubview =
+export type ArtistSubview =
   | 'main'
   | 'popular_all'
   | 'releases_all'
@@ -40,31 +41,42 @@ type ArtistSubview =
   | 'in_playlists_all'
   | 'library';
 
+const artistExpandedBlocksCache = new Map<string, VkCatalogBlock[]>();
+
 interface Props {
   artistName: string;
   returnLabel?: string;
   profile: VkArtistProfile | null;
   loading: boolean;
   canGoBack: boolean;
+  subview?: ArtistSubview;
+  onSubviewChange?: (next: ArtistSubview) => void;
   libraryTracks: VkTrack[];
   libraryKeys: Set<string>;
   isTrackInLibrary?: (track: VkTrack) => boolean;
   downloadingKeys?: Set<string>;
   currentKey: string | null;
+  currentTrack?: VkTrack | null;
   isPlaying: boolean;
+  playingPlaylistKey?: string | null;
+  savedPlaylistKeys?: Set<string>;
   markReplaced: boolean;
   customPlaylists?: CustomPlaylist[];
   editableVkPlaylists?: VkPlaylist[];
   onBack: () => void;
   onPlay: (tracks: VkTrack[], idx: number) => void;
+  onTogglePlayPause?: () => void;
   onShuffle: (tracks: VkTrack[]) => void;
   onStartArtistMix: (artistName: string, artistId?: string) => void;
   onStartRadio: (track: VkTrack) => void;
-  onDownloadTop: (tracks: VkTrack[]) => void;
+  onDownloadTop?: (tracks: VkTrack[]) => void;
   onOpenAlbum: (album: VkPlaylist) => void;
   onPlayAlbumNow?: (album: VkPlaylist) => void;
+  onToggleSavePlaylist?: (album: VkPlaylist) => void;
+  onSharePlaylist?: (album: VkPlaylist) => void;
   onOpenArtist: (name: string, id?: string) => void;
   onOverride: (track: VkTrack) => void;
+  onOpenSnippet?: (track: VkTrack) => void;
   onDownload: (track: VkTrack) => void;
   onAddOrDelete: (track: VkTrack) => void;
   onContextMenu: (track: VkTrack, x: number, y: number) => void;
@@ -159,13 +171,21 @@ function ShelfRow({
 function ReleaseCard({
   album,
   fallbackAuthor,
+  isPlaying,
+  isSaved,
   onOpen,
   onPlayNow,
+  onToggleSave,
+  onShare,
 }: {
   album: VkPlaylist;
   fallbackAuthor: string;
+  isPlaying?: boolean;
+  isSaved?: boolean;
   onOpen: (album: VkPlaylist) => void;
   onPlayNow?: (album: VkPlaylist) => void;
+  onToggleSave?: (album: VkPlaylist) => void;
+  onShare?: (album: VkPlaylist) => void;
 }) {
   return (
     <div
@@ -188,19 +208,14 @@ function ReleaseCard({
             <IconPlaylists size={30} />
           </div>
         )}
-        {onPlayNow && (
-          <button
-            type="button"
-            className="quick-play-fab"
-            title={`Слушать «${album.title}»`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onPlayNow(album);
-            }}
-          >
-            <IconPlay size={16} />
-          </button>
-        )}
+        <PlaylistCoverOverlay
+          playlist={album}
+          isPlaying={isPlaying}
+          isSaved={isSaved}
+          onPlayNow={onPlayNow}
+          onToggleSave={onToggleSave}
+          onShare={onShare}
+        />
       </div>
       <div className="artist-release-title-row">
         <span className="artist-release-title">{album.title}</span>
@@ -222,25 +237,33 @@ export function ArtistPage({
   profile,
   loading,
   canGoBack,
+  subview: controlledSubview,
+  onSubviewChange,
   libraryTracks,
   libraryKeys,
   isTrackInLibrary,
   downloadingKeys,
   currentKey,
+  currentTrack,
   isPlaying,
+  playingPlaylistKey,
+  savedPlaylistKeys,
   markReplaced,
   customPlaylists = [],
   editableVkPlaylists = [],
   onBack,
   onPlay,
+  onTogglePlayPause,
   onShuffle,
   onStartArtistMix,
   onStartRadio,
-  onDownloadTop,
   onOpenAlbum,
   onPlayAlbumNow,
+  onToggleSavePlaylist,
+  onSharePlaylist,
   onOpenArtist,
   onOverride,
+  onOpenSnippet,
   onDownload,
   onAddOrDelete,
   onContextMenu,
@@ -252,9 +275,18 @@ export function ArtistPage({
   onBulkAddToCustomPlaylist,
   onBulkAddToVkPlaylist,
 }: Props) {
-  const [subview, setSubview] = useState<ArtistSubview>('main');
+  const [internalSubview, setInternalSubview] = useState<ArtistSubview>('main');
+  const subview: ArtistSubview = controlledSubview ?? internalSubview;
+  const setSubview = (next: ArtistSubview) => {
+    setInternalSubview(next);
+    onSubviewChange?.(next);
+  };
   const [sectionLoading, setSectionLoading] = useState(false);
-  const [expandedBlocks, setExpandedBlocks] = useState<VkCatalogBlock[] | null>(null);
+  const [expandedBlocks, setExpandedBlocks] = useState<VkCatalogBlock[] | null>(() => {
+    if (!controlledSubview || controlledSubview === 'main') return null;
+    const key = `${(profile?.id || artistName).toLowerCase()}:${controlledSubview}`;
+    return artistExpandedBlocksCache.get(key) ?? null;
+  });
   const [bioExpanded, setBioExpanded] = useState(false);
   const [followed, setFollowed] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
@@ -263,13 +295,23 @@ export function ArtistPage({
   const [videoModal, setVideoModal] = useState<VkVideoClip | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const videoHlsRef = useRef<Hls | null>(null);
+  const prevArtistIdentityRef = useRef<string>(`${artistName.toLowerCase()}::${profile?.id ?? ''}`);
 
-  // Bug 2 fix: Reset internal subview & expanded state whenever switching to another artist
+  // Reset bio/video/expanded state only when switching to a genuinely different artist
   useEffect(() => {
-    setSubview('main');
-    setExpandedBlocks(null);
-    setBioExpanded(false);
-    setVideoModal(null);
+    const identity = `${artistName.toLowerCase()}::${profile?.id ?? ''}`;
+    if (prevArtistIdentityRef.current !== identity) {
+      prevArtistIdentityRef.current = identity;
+      setBioExpanded(false);
+      setVideoModal(null);
+      if (subview !== 'main') {
+        const key = `${(profile?.id || artistName).toLowerCase()}:${subview}`;
+        setExpandedBlocks(artistExpandedBlocksCache.get(key) ?? null);
+      } else {
+        setExpandedBlocks(null);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [artistName, profile?.id]);
 
   useEffect(() => {
@@ -341,18 +383,39 @@ export function ArtistPage({
     );
   }, [libraryTracks, displayName]);
 
-  const replacedCount = useMemo(() => tracks.filter((t) => t.isReplaced).length, [tracks]);
+  const isArtistTrackCurrent = useMemo(() => {
+    if (!currentKey) return false;
+    if (tracks.some((t) => t.key === currentKey)) return true;
+    if (currentTrack) {
+      const target = displayName.toLowerCase().replace(/ё/g, 'е').trim();
+      return splitTrackArtists(currentTrack).some(
+        (a) =>
+          (profile?.id && a.id === profile.id) ||
+          a.name.toLowerCase().replace(/ё/g, 'е').trim() === target
+      );
+    }
+    return false;
+  }, [currentKey, currentTrack, tracks, displayName, profile?.id]);
+
+  const isPlayingArtist = isArtistTrackCurrent && isPlaying;
 
   const popularPreview = useMemo(() => tracks.slice(0, 15), [tracks]);
 
   const openSectionDrilldown = async (target: ArtistSubview, sectionId?: string) => {
+    const cacheKey = `${(profile?.id || artistName).toLowerCase()}:${target}`;
     setSubview(target);
+    const cached = artistExpandedBlocksCache.get(cacheKey);
+    if (cached) {
+      setExpandedBlocks(cached);
+      return;
+    }
     setExpandedBlocks(null);
     if (!sectionId) return;
     setSectionLoading(true);
     try {
       const res = await window.vkDesktop.getCatalog(sectionId);
       if (res?.blocks?.length) {
+        artistExpandedBlocksCache.set(cacheKey, res.blocks);
         setExpandedBlocks(res.blocks);
       }
     } catch {
@@ -515,6 +578,7 @@ export function ArtistPage({
               downloadingKeys={downloadingKeys}
               onPlay={onPlay}
               onOverride={onOverride}
+              onOpenSnippet={onOpenSnippet}
               onDownload={onDownload}
               onAddOrDelete={onAddOrDelete}
               onArtistClick={onOpenArtist}
@@ -542,6 +606,7 @@ export function ArtistPage({
                 downloadingKeys={downloadingKeys}
                 onPlay={onPlay}
                 onOverride={onOverride}
+                onOpenSnippet={onOpenSnippet}
                 onDownload={onDownload}
                 onAddOrDelete={onAddOrDelete}
                 onArtistClick={onOpenArtist}
@@ -572,8 +637,12 @@ export function ArtistPage({
                           key={album.key}
                           album={album}
                           fallbackAuthor={displayName}
+                          isPlaying={playingPlaylistKey === album.key && isPlaying}
+                          isSaved={savedPlaylistKeys?.has(album.key) ?? Boolean(album.isFollowing)}
                           onOpen={onOpenAlbum}
                           onPlayNow={onPlayAlbumNow}
+                          onToggleSave={onToggleSavePlaylist}
+                          onShare={onSharePlaylist}
                         />
                       ))}
                     </div>
@@ -588,8 +657,12 @@ export function ArtistPage({
                   key={pl.key}
                   album={pl}
                   fallbackAuthor={pl.authorName || displayName}
+                  isPlaying={playingPlaylistKey === pl.key && isPlaying}
+                  isSaved={savedPlaylistKeys?.has(pl.key) ?? Boolean(pl.isFollowing)}
                   onOpen={onOpenAlbum}
                   onPlayNow={onPlayAlbumNow}
+                  onToggleSave={onToggleSavePlaylist}
+                  onShare={onSharePlaylist}
                 />
               ))}
             </div>
@@ -611,14 +684,6 @@ export function ArtistPage({
             <div className="vk-artist-hero-footer">
               <div className="vk-artist-hero-left">
                 <h1 className="vk-artist-hero-name">{displayName}</h1>
-                <div className="vk-artist-hero-meta">
-                  {tracks.length > 0 && <span>{tracks.length} треков</span>}
-                  {albums.length > 0 && <span>· {albums.length} релизов</span>}
-                  {inLibraryTracks.length > 0 && (
-                    <span className="meta-accent">· {inLibraryTracks.length} у вас</span>
-                  )}
-                  {replacedCount > 0 && <span className="meta-ok">· ⇄ {replacedCount} FckCensor</span>}
-                </div>
               </div>
 
               <div className="vk-artist-hero-actions">
@@ -636,16 +701,30 @@ export function ArtistPage({
                 <button
                   type="button"
                   className="vk-artist-pill-btn primary"
-                  disabled={tracks.length === 0}
-                  onClick={() => tracks.length > 0 && onPlay(tracks, 0)}
+                  disabled={tracks.length === 0 && !isArtistTrackCurrent}
+                  onClick={() => {
+                    if (isArtistTrackCurrent && onTogglePlayPause) {
+                      onTogglePlayPause();
+                    } else if (tracks.length > 0) {
+                      onPlay(tracks, 0);
+                    }
+                  }}
                 >
-                  <IconPlay size={16} /> Слушать
+                  {isPlayingArtist ? (
+                    <>
+                      <IconPause size={16} /> Пауза
+                    </>
+                  ) : (
+                    <>
+                      <IconPlay size={16} /> Слушать
+                    </>
+                  )}
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Action Strip (Микс по артисту, Поделиться, Перемешать, Топ-10, В вашей музыке) */}
+          {/* Action Strip (Микс по артисту, Поделиться, Перемешать) */}
           <div className="vk-artist-action-strip">
             <button
               type="button"
@@ -669,25 +748,6 @@ export function ArtistPage({
             >
               <IconShuffle size={15} /> Перемешать
             </button>
-            {tracks.length > 0 && (
-              <button
-                type="button"
-                className="vk-artist-chip-btn"
-                title="Скачать топ-10 треков артиста"
-                onClick={() => onDownloadTop(tracks.slice(0, 10))}
-              >
-                <IconDownload size={15} /> Топ-10
-              </button>
-            )}
-            {inLibraryTracks.length > 0 && (
-              <button
-                type="button"
-                className="vk-artist-chip-btn accent"
-                onClick={() => setSubview('library')}
-              >
-                <IconHeartFilled size={14} /> В вашей музыке ({inLibraryTracks.length})
-              </button>
-            )}
           </div>
 
           {profile?.error && <div className="alert-err">{profile.error}</div>}
@@ -868,8 +928,12 @@ export function ArtistPage({
                           key={album.key}
                           album={album}
                           fallbackAuthor={displayName}
+                          isPlaying={playingPlaylistKey === album.key && isPlaying}
+                          isSaved={savedPlaylistKeys?.has(album.key) ?? Boolean(album.isFollowing)}
                           onOpen={onOpenAlbum}
                           onPlayNow={onPlayAlbumNow}
+                          onToggleSave={onToggleSavePlaylist}
+                          onShare={onSharePlaylist}
                         />
                       ))}
                     </div>
@@ -899,8 +963,12 @@ export function ArtistPage({
                           key={album.key}
                           album={album}
                           fallbackAuthor={album.authorName || displayName}
+                          isPlaying={playingPlaylistKey === album.key && isPlaying}
+                          isSaved={savedPlaylistKeys?.has(album.key) ?? Boolean(album.isFollowing)}
                           onOpen={onOpenAlbum}
                           onPlayNow={onPlayAlbumNow}
+                          onToggleSave={onToggleSavePlaylist}
+                          onShare={onSharePlaylist}
                         />
                       ))}
                     </div>
@@ -958,8 +1026,12 @@ export function ArtistPage({
                           key={pl.key}
                           album={pl}
                           fallbackAuthor={pl.authorName || 'VK Музыка'}
+                          isPlaying={playingPlaylistKey === pl.key && isPlaying}
+                          isSaved={savedPlaylistKeys?.has(pl.key) ?? Boolean(pl.isFollowing)}
                           onOpen={onOpenAlbum}
                           onPlayNow={onPlayAlbumNow}
+                          onToggleSave={onToggleSavePlaylist}
+                          onShare={onSharePlaylist}
                         />
                       ))}
                     </div>

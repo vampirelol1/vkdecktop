@@ -168,6 +168,29 @@ impl SettingsStore {
         if let Some(v) = patch.capsule_dark {
             guard.capsule_dark = v;
         }
+        if let Some(v) = patch.auto_theme_mode {
+            guard.auto_theme_mode = match v.as_str() {
+                "system" => "system".to_string(),
+                "schedule" => "schedule".to_string(),
+                _ => "off".to_string(),
+            };
+        }
+        if let Some(v) = patch.auto_theme_light {
+            if !v.trim().is_empty() {
+                guard.auto_theme_light = v;
+            }
+        }
+        if let Some(v) = patch.auto_theme_dark {
+            if !v.trim().is_empty() {
+                guard.auto_theme_dark = v;
+            }
+        }
+        if let Some(v) = patch.auto_theme_day_hour {
+            guard.auto_theme_day_hour = v.min(23);
+        }
+        if let Some(v) = patch.auto_theme_night_hour {
+            guard.auto_theme_night_hour = v.min(23);
+        }
         if let Some(eq_p) = patch.equalizer {
             if let Some(v) = eq_p.enabled {
                 guard.equalizer.enabled = v;

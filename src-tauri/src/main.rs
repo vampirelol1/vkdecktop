@@ -36,7 +36,7 @@ use crate::types::{
     LoginRequest, LoginResult, ManualOverride, ProxyConfig, QrPollResult, QrSession, ReportResult,
     ResolvedAudio, SettingsPatch, SimpleOpResult, ThemeInfo, TrackState, VkArtistProfile,
     VkArtistSummary, VkCatalogResult, VkLyricsResult, VkMiniAppUrlResult, VkMixSettingsResult,
-    VkSearchCollectionsResult, VkSectionResult, VkTrack, VkVideoSearchResult, WaveConfig,
+    VkRecomsArtistsResult, VkSearchCollectionsResult, VkSectionResult, VkTrack, VkVideoSearchResult, WaveConfig,
 };
 use crate::vk_api::VkApiClient;
 use crate::window_state::WindowStateManager;
@@ -217,6 +217,22 @@ async fn vk_search(
     offset: Option<i64>,
 ) -> Result<VkSectionResult, String> {
     Ok(state.vk.search(&query, offset.unwrap_or(0)).await)
+}
+
+#[tauri::command]
+async fn vk_search_lyrics(
+    state: State<'_, AppState>,
+    query: String,
+    offset: Option<i64>,
+) -> Result<VkSectionResult, String> {
+    Ok(state.vk.search_by_lyrics(&query, offset.unwrap_or(0)).await)
+}
+
+#[tauri::command]
+async fn vk_recoms_artists(
+    state: State<'_, AppState>,
+) -> Result<VkRecomsArtistsResult, String> {
+    Ok(state.vk.get_recommendation_artists().await)
 }
 
 #[tauri::command]
@@ -451,8 +467,9 @@ async fn vk_delete_playlist(
 async fn vk_search_artists(
     state: State<'_, AppState>,
     query: String,
+    count: Option<usize>,
 ) -> Result<Vec<VkArtistSummary>, String> {
-    Ok(state.vk.search_artists(&query).await)
+    Ok(state.vk.search_artists(&query, count.unwrap_or(10)).await)
 }
 
 #[tauri::command]
@@ -1188,6 +1205,8 @@ fn main() {
             vk_playlists,
             vk_playlist_tracks,
             vk_search,
+            vk_search_lyrics,
+            vk_recoms_artists,
             vk_recoms,
             vk_popular,
             vk_artist_profile,

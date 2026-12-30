@@ -150,6 +150,8 @@ export async function initPlatformBridge(): Promise<void> {
     getPlaylistTracks: (ownerId: number, playlistId: number, accessHash: string, offset = 0) =>
       invoke('vk_playlist_tracks', { ownerId, playlistId, accessHash, offset }),
     search: (query: string, offset = 0) => invoke('vk_search', { query, offset }),
+    searchLyrics: (query: string, offset = 0) => invoke('vk_search_lyrics', { query, offset }),
+    getRecommendationArtists: () => invoke('vk_recoms_artists'),
     getRecommendations: (offset = 0) => invoke('vk_recoms', { offset }),
     getPopular: (offset = 0) => invoke('vk_popular', { offset }),
     getArtistProfile: (name: string, artistId?: string) =>
@@ -194,7 +196,7 @@ export async function initPlatformBridge(): Promise<void> {
       invoke('vk_follow_playlist', { ownerId, playlistId, accessKey }),
     deletePlaylist: (ownerId: number, playlistId: number) =>
       invoke('vk_delete_playlist', { ownerId, playlistId }),
-    searchArtists: (query: string) => invoke('vk_search_artists', { query }),
+    searchArtists: (query: string, count = 10) => invoke('vk_search_artists', { query, count }),
     searchMusicVideo: (artist: string, title: string, duration: number) =>
       invoke('vk_search_music_video', { artist, title, duration }),
     pickLocalVideo: () => invoke<string | null>('pick_local_video'),
