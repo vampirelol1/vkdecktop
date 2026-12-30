@@ -45,7 +45,12 @@ impl SettingsStore {
 
     fn load_from(path: &Path) -> AppSettings {
         if let Ok(raw) = fs::read_to_string(path) {
-            if let Ok(parsed) = serde_json::from_str::<AppSettings>(&raw) {
+            if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&raw) {
+                match parsed.active_theme.as_str() {
+                    "vkx-amoled" => parsed.active_theme = "vkx-graphite".to_string(),
+                    "file:midnight-purple.css" => parsed.active_theme = "vkx-paper".to_string(),
+                    _ => {}
+                }
                 return parsed;
             }
         }
@@ -159,6 +164,9 @@ impl SettingsStore {
                 "capsule" => "capsule".to_string(),
                 _ => "classic".to_string(),
             };
+        }
+        if let Some(v) = patch.capsule_dark {
+            guard.capsule_dark = v;
         }
         if let Some(eq_p) = patch.equalizer {
             if let Some(v) = eq_p.enabled {

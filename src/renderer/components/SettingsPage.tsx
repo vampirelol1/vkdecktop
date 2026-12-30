@@ -79,17 +79,6 @@ interface Props {
 
 const HOTKEYS: Array<{ label: string; keys: string[] }> = [
   { label: 'Воспроизведение / пауза', keys: ['Space'] },
-  { label: 'Предыдущий / следующий трек', keys: ['Ctrl', '← / →'] },
-  { label: 'Перемотка ±5 секунд', keys: ['← / →'] },
-  { label: 'Громкость', keys: ['↑ / ↓'] },
-  { label: 'Без звука', keys: ['M'] },
-  { label: 'Лайк / в «Мою музыку»', keys: ['H'] },
-  { label: 'Не нравится (скрыть и пропустить)', keys: ['D'] },
-  { label: 'Перемешать / повтор', keys: ['S', 'R'] },
-  { label: 'Поиск по VK Музыке', keys: ['Ctrl', 'K'] },
-  { label: 'Мини-плеер', keys: ['Ctrl', 'M'] },
-  { label: 'Назад / вперёд по страницам', keys: ['Mouse4 / 5'] },
-  { label: 'Караоке / текст / эквалайзер', keys: ['F', 'L', 'E'] },
 ];
 
 export function SettingsPage({
@@ -320,6 +309,17 @@ export function SettingsPage({
                 />
               </div>
 
+              {(settings.playerBarStyle || 'classic') === 'capsule' && (
+                <M3SwitchRow
+                  title="Тёмная капсула на светлой теме"
+                  subtitle="Контрастная тёмная стеклянная панель поверх светлых тем"
+                  checked={Boolean(settings.capsuleDark)}
+                  onToggle={() =>
+                    void onUpdateSettings({ capsuleDark: !settings.capsuleDark })
+                  }
+                />
+              )}
+
               <M3SwitchRow
                 icon={<IconWand size={17} />}
                 title="Адаптивный цвет под обложку"
@@ -466,7 +466,7 @@ export function SettingsPage({
                   <span className="m3-row-title">Исключено из рекомендаций: {dislikedItems.length}</span>
                   <span className="m3-row-sub">
                     {dislikedItems.length === 0
-                      ? 'Скрытые треки появятся здесь (кнопка D или дизлайк)'
+                      ? 'Скрытые треки появятся здесь'
                       : 'Нажмите «Показать», чтобы вернуть отдельные треки'}
                   </span>
                 </div>

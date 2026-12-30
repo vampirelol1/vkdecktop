@@ -1,4 +1,4 @@
-import { useEffect, type MouseEvent, type WheelEvent } from 'react';
+import { type MouseEvent, type WheelEvent } from 'react';
 import type { VisualizerMode, VkTrack } from '../../shared/types';
 import { AudioVisualizer } from './AudioVisualizer';
 import {
@@ -60,14 +60,6 @@ export function MiniPlayer({
   onSeek,
   onExpand,
 }: Props) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onExpand();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onExpand]);
-
   const handleWheel = (e: WheelEvent<HTMLDivElement>) => {
     const delta = e.deltaY < 0 ? 0.05 : -0.05;
     onVolumeChange(Math.max(0, Math.min(1, volume + delta)));

@@ -15,11 +15,11 @@ pub fn built_in_themes() -> Vec<ThemeInfo> {
             css: None,
         },
         ThemeInfo {
-            id: "vkx-amoled".to_string(),
-            name: "Vexa AMOLED".to_string(),
-            description: "Чистый чёрный фон с высоким контрастом".to_string(),
+            id: "vkx-graphite".to_string(),
+            name: "Графит".to_string(),
+            description: "Спокойный матовый тёмно-серый без лишнего контраста".to_string(),
             built_in: true,
-            preview_colors: ["#000000".into(), "#0f0f14".into(), "#5894f0".into()],
+            preview_colors: ["#17191d".into(), "#232730".into(), "#5e9cf5".into()],
             css: None,
         },
         ThemeInfo {
@@ -46,6 +46,14 @@ pub fn built_in_themes() -> Vec<ThemeInfo> {
             preview_colors: ["#f3f5f8".into(), "#ffffff".into(), "#3f8ae0".into()],
             css: None,
         },
+        ThemeInfo {
+            id: "vkx-paper".to_string(),
+            name: "Тёплая бумага".to_string(),
+            description: "Мягкая кремовая светлая тема для комфорта глаз".to_string(),
+            built_in: true,
+            preview_colors: ["#f4efe6".into(), "#fcfaf5".into(), "#c96a38".into()],
+            css: None,
+        },
     ]
 }
 
@@ -63,7 +71,8 @@ fn load_themes_from_dir(dir: &Path, seen: &mut HashSet<String>, out: &mut Vec<Th
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if !name.to_lowercase().ends_with(".css") {
+        if !name.to_lowercase().ends_with(".css") || name.eq_ignore_ascii_case("midnight-purple.css")
+        {
             continue;
         }
         let id = format!("file:{name}");

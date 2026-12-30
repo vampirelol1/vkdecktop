@@ -139,6 +139,8 @@ pub struct AppSettings {
     #[serde(default = "default_player_bar_style")]
     pub player_bar_style: String,
     #[serde(default)]
+    pub capsule_dark: bool,
+    #[serde(default)]
     pub equalizer: EqSettings,
     #[serde(default)]
     pub discord_rpc: DiscordRpcSettings,
@@ -173,6 +175,7 @@ impl Default for AppSettings {
             autoplay_similar: true,
             auto_check_updates: true,
             player_bar_style: default_player_bar_style(),
+            capsule_dark: false,
             equalizer: EqSettings::default(),
             discord_rpc: DiscordRpcSettings::default(),
         }
@@ -208,6 +211,7 @@ pub struct SettingsPatch {
     pub autoplay_similar: Option<bool>,
     pub auto_check_updates: Option<bool>,
     pub player_bar_style: Option<String>,
+    pub capsule_dark: Option<bool>,
     pub equalizer: Option<EqSettingsPatch>,
     pub discord_rpc: Option<DiscordRpcSettingsPatch>,
 }

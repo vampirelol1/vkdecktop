@@ -85,6 +85,7 @@ import {
   IconShield,
   IconShuffle,
   IconSliders,
+  IconThumbDown,
   IconTrash,
   IconUpload,
   IconVolume,
@@ -99,6 +100,7 @@ import { EMPTY_STATS, StatsPage, type ListeningStats, type PlayLogEntry } from '
 import { TrackContextMenu, type ContextMenuState } from './components/TrackContextMenu';
 import { TrackInfoModal } from './components/TrackInfoModal';
 import { TrackList } from './components/TrackList';
+import { TooltipLayer } from './components/TooltipLayer';
 import { WaveSettingsModal, describeMixSettings } from './components/WaveSettingsModal';
 import { useAudioEngine } from './player/useAudioEngine';
 import { extractCoverAccent, extractCoverPalette } from './utils/coverColor';
@@ -122,11 +124,11 @@ function formatBytesMb(bytes: number): string {
   return `${mb >= 100 ? mb.toFixed(0) : mb.toFixed(1)} МБ`;
 }
 
-function resolveShellTheme(themeId: string): 'dark' | 'amoled' | 'midnight' | 'aurora' | 'light' {
-  if (themeId === 'vkx-amoled') return 'amoled';
+function resolveShellTheme(themeId: string): 'dark' | 'graphite' | 'midnight' | 'aurora' | 'light' {
+  if (themeId === 'vkx-graphite' || themeId === 'vkx-amoled') return 'graphite';
   if (themeId === 'vkx-midnight') return 'midnight';
   if (themeId === 'vkx-aurora') return 'aurora';
-  if (themeId === 'vkx-light') return 'light';
+  if (themeId === 'vkx-light' || themeId === 'vkx-paper') return 'light';
   return 'dark';
 }
 
@@ -644,15 +646,12 @@ export function App() {
     if (curMix) {
       const res = curMix.waveConfig
         ? await window.vkDesktop.getWaveTracks(curMix.waveConfig, excludeKeys)
-        : await window.vkDesktop.getStreamMixAudios(curMix.settings, 12, {
+        : await window.vkDesktop.getStreamMixAudios(curMix.settings, 8, {
             mixId: curMix.mixId,
             entityId: curMix.entityId,
             excludeKeys,
           });
       const fresh = res.tracks.filter((t) => !disliked.has(t.key));
-      if (fresh.length > 0) {
-        pushToast(`≈ ${curMix.title || 'VK Микс'} добавил ${fresh.length} треков`, 'info');
-      }
       return fresh;
     }
     // #1 Autoplay similar tracks when queue ends (Spotify/Apple Music style)
@@ -803,6 +802,10 @@ export function App() {
   useEffect(() => {
     if (!settings) return;
     document.documentElement.setAttribute('data-theme', resolveShellTheme(settings.activeTheme));
+    document.documentElement.setAttribute(
+      'data-theme-variant',
+      settings.activeTheme === 'vkx-paper' ? 'paper' : ''
+    );
     const effectiveAccent =
       settings.dynamicAccent !== false && dynamicAccentHex ? dynamicAccentHex : settings.accentColor || '#3f8ae0';
     document.documentElement.style.setProperty('--accent', effectiveAccent);
@@ -1113,72 +1116,11 @@ export function App() {
       const s = keyStateRef.current;
       const target = e.target as HTMLElement | null;
       const inInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
-
-      if (e.ctrlKey && e.code === 'KeyM' && !e.altKey && !e.metaKey) {
-        e.preventDefault();
-        s.toggleMiniMode();
-        return;
-      }
-      if (!s.miniMode && e.ctrlKey && e.code === 'KeyK' && !e.altKey && !e.metaKey) {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-        return;
-      }
-      if (e.key === 'Escape') {
-        if (s.contextMenu) setContextMenu(null);
-        else if (s.liveSearchOpen) {
-          setLiveSearchOpen(false);
-          searchInputRef.current?.blur();
-        }
-        else if (s.shareCardTrack) setShareCardTrack(null);
-        else if (s.infoTrack) setInfoTrack(null);
-        else if (s.overrideTarget) setOverrideTarget(null);
-        else if (s.waveModalOpen) setWaveModalOpen(false);
-        else if (s.eqOpen) setEqOpen(false);
-        else if (s.sleepMenuOpen) setSleepMenuOpen(false);
-        else if (s.focusOpen) setFocusOpen(false);
-        return;
-      }
       if (inInput) return;
 
       if (e.code === 'Space' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         s.engine.togglePlayPause();
-      } else if (e.ctrlKey && e.code === 'ArrowRight' && !e.altKey && !e.metaKey) {
-        s.engine.playNext();
-      } else if (e.ctrlKey && e.code === 'ArrowLeft' && !e.altKey && !e.metaKey) {
-        s.engine.playPrev();
-      } else if (!e.ctrlKey && !e.altKey && !e.metaKey) {
-        if (e.code === 'ArrowRight') {
-          s.engine.seekRelative(5);
-        } else if (e.code === 'ArrowLeft') {
-          s.engine.seekRelative(-5);
-        } else if (e.code === 'ArrowUp') {
-          e.preventDefault();
-          s.engine.setVolume(s.engine.state.volume + 0.05);
-        } else if (e.code === 'ArrowDown') {
-          e.preventDefault();
-          s.engine.setVolume(s.engine.state.volume - 0.05);
-        } else if (e.code === 'KeyM') {
-          s.engine.toggleMute();
-        } else if (e.code === 'KeyH') {
-          s.toggleLikeCurrent();
-        } else if (e.code === 'KeyD') {
-          s.dislikeCurrent();
-        } else if (e.code === 'KeyS') {
-          s.engine.toggleShuffle();
-          s.pushToast(!s.engine.state.shuffle ? 'Перемешивание включено' : 'Перемешивание выключено', 'info');
-        } else if (e.code === 'KeyR') {
-          s.engine.cycleRepeat();
-        } else if (!s.miniMode) {
-          if (e.code === 'KeyL') {
-            setDrawerTab((v) => (v === 'lyrics' ? null : 'lyrics'));
-          } else if (e.code === 'KeyE') {
-            setEqOpen((v) => !v);
-          } else if (e.code === 'KeyF' && s.engine.state.currentTrack) {
-            setFocusOpen((v) => !v);
-          }
-        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -1436,7 +1378,7 @@ export function App() {
       setWaveLoading(true);
       try {
         const disliked = dislikedKeysRef.current;
-        const res = await window.vkDesktop.getStreamMixAudios(nextSettings, 12, {
+        const res = await window.vkDesktop.getStreamMixAudios(nextSettings, 8, {
           mixId: 'common',
           excludeKeys: Array.from(disliked).slice(-150),
         });
@@ -1455,9 +1397,6 @@ export function App() {
         activeMixRef.current = session;
         setPlayingPlaylistKey(null);
         engine.playFromList(filtered, 0);
-        const chips = describeMixSettings(nextSettings, mixCategories);
-        const label = customLabel || (chips.length > 0 ? chips.join(', ') : '');
-        pushToast(`≈ VK Микс${label ? `: ${label}` : ''} (${filtered.length})`, 'ok');
       } catch (err) {
         if (waveReqIdRef.current === reqId) {
           pushToast(err instanceof Error ? err.message : 'Ошибка VK Микс', 'err');
@@ -1500,7 +1439,6 @@ export function App() {
         activeMixRef.current = session;
         setPlayingPlaylistKey(null);
         engine.playFromList(filtered, 0);
-        pushToast(`≈ ${label} (${filtered.length})`, 'ok');
       } catch (err) {
         if (waveReqIdRef.current === reqId) {
           pushToast(err instanceof Error ? err.message : 'Ошибка запуска микса', 'err');
@@ -1526,7 +1464,7 @@ export function App() {
       setWaveLoading(true);
       try {
         const disliked = dislikedKeysRef.current;
-        const res = await window.vkDesktop.getStreamMixAudios(undefined, 12, {
+        const res = await window.vkDesktop.getStreamMixAudios(undefined, 8, {
           mixId: submix.mixId,
           entityId: submix.entityId,
           excludeKeys: Array.from(disliked).slice(-150),
@@ -1546,7 +1484,6 @@ export function App() {
         activeMixRef.current = session;
         setPlayingPlaylistKey(null);
         engine.playFromList(filtered, 0);
-        pushToast(`≈ ${submix.title} (${filtered.length})`, 'ok');
       } catch (err) {
         if (waveReqIdRef.current === reqId) {
           pushToast(err instanceof Error ? err.message : 'Ошибка запуска микса', 'err');
@@ -1773,7 +1710,7 @@ export function App() {
       if (artistId) {
         try {
           const disliked = dislikedKeysRef.current;
-          const res = await window.vkDesktop.getStreamMixAudios(undefined, 18, {
+          const res = await window.vkDesktop.getStreamMixAudios(undefined, 8, {
             mixId: 'artist',
             entityId: artistId,
             excludeKeys: Array.from(disliked).slice(-150),
@@ -1789,7 +1726,6 @@ export function App() {
             activeMixRef.current = session;
             setPlayingPlaylistKey(null);
             engine.playFromList(filtered, 0);
-            pushToast(`Микс по артисту: ${artistName}`, 'ok');
             return;
           }
         } catch {
@@ -2570,7 +2506,7 @@ export function App() {
                 <IconSearch size={14} />
                 <input
                   ref={searchInputRef}
-                  placeholder="Поиск треков и артистов... (Ctrl+K)"
+                  placeholder="Поиск треков и артистов..."
                   value={searchQuery}
                   onFocus={() => setLiveSearchOpen(true)}
                   onChange={(e) => {
@@ -2678,7 +2614,7 @@ export function App() {
           <div className="win-controls">
             <button
               className="win-btn"
-              title="Мини-плеер (Ctrl+M)"
+              title="Мини-плеер"
               onClick={() => void toggleMiniMode()}
             >
               <IconMiniPlayer size={13} />
@@ -4731,11 +4667,17 @@ export function App() {
       </div>
 
       {/* Bottom Player Bar (Classic or Floating Capsule style) */}
-      <footer className={playerBarStyle === 'capsule' ? 'playerbar playerbar-capsule' : 'playerbar'}>
+      <footer
+        className={
+          playerBarStyle === 'capsule'
+            ? `playerbar playerbar-capsule${settings?.capsuleDark ? ' capsule-dark' : ''}`
+            : 'playerbar'
+        }
+      >
         <div className="pb-left">
           <button
             className="pb-cover-btn"
-            title="Открыть полноэкранный плеер (F)"
+            title="Полноэкранный плеер"
             onClick={() => engine.state.currentTrack && setFocusOpen(true)}
           >
             {prevCoverUrl && (
@@ -4783,17 +4725,30 @@ export function App() {
             </div>
           </div>
           {engine.state.currentTrack && !engine.state.currentTrack.localPath && !engine.state.currentTrack.isRadio && (
-            <button
-              className={`pb-heart-btn ${checkInLibrary(engine.state.currentTrack) ? 'liked' : ''}`}
-              title={checkInLibrary(engine.state.currentTrack) ? 'В «Моей музыке» (H)' : 'Добавить в «Мою музыку» (H)'}
-              onClick={() => {
-                const tr = engine.state.currentTrack;
-                if (!tr) return;
-                void handleAddOrDelete(tr, checkInLibrary(tr) ? 'library' : 'external');
-              }}
-            >
-              {checkInLibrary(engine.state.currentTrack) ? <IconHeartFilled size={15} /> : <IconHeart size={15} />}
-            </button>
+            <>
+              <button
+                className={`pb-heart-btn ${checkInLibrary(engine.state.currentTrack) ? 'liked' : ''}`}
+                title={checkInLibrary(engine.state.currentTrack) ? 'В «Моей музыке»' : 'Добавить в «Мою музыку»'}
+                onClick={() => {
+                  const tr = engine.state.currentTrack;
+                  if (!tr) return;
+                  void handleAddOrDelete(tr, checkInLibrary(tr) ? 'library' : 'external');
+                }}
+              >
+                {checkInLibrary(engine.state.currentTrack) ? <IconHeartFilled size={15} /> : <IconHeart size={15} />}
+              </button>
+              <button
+                className="pb-dislike-btn"
+                title="Не нравится"
+                onClick={() => {
+                  const tr = engine.state.currentTrack;
+                  if (!tr) return;
+                  handleDislikeTrack(tr);
+                }}
+              >
+                <IconThumbDown size={15} />
+              </button>
+            </>
           )}
           {engine.state.currentTrack && visualizerEnabled && (
             <AudioVisualizer
@@ -4809,19 +4764,19 @@ export function App() {
 
         <div className="pb-center">
           <div className="pb-controls">
-            <button className={`pb-btn ${engine.state.shuffle ? 'active' : ''}`} title="Перемешать (S)" onClick={engine.toggleShuffle}>
+            <button className={`pb-btn ${engine.state.shuffle ? 'active' : ''}`} title="Перемешать" onClick={engine.toggleShuffle}>
               <IconShuffle size={15} />
             </button>
             <button className="pb-btn" title="Предыдущий" onClick={engine.playPrev}>
               <IconPrev size={18} />
             </button>
-            <button className="pb-play" title="Play / Pause" onClick={engine.togglePlayPause}>
+            <button className="pb-play" title="Пауза / Воспроизведение (Space)" onClick={engine.togglePlayPause}>
               {engine.state.isLoading ? <div className="spinner spinner-sm" /> : engine.state.isPlaying ? <IconPause size={18} /> : <IconPlay size={18} />}
             </button>
             <button className="pb-btn" title="Следующий" onClick={engine.playNext}>
               <IconNext size={18} />
             </button>
-            <button className={`pb-btn ${engine.state.repeat !== 'off' ? 'active' : ''}`} title="Повтор (R)" onClick={engine.cycleRepeat}>
+            <button className={`pb-btn ${engine.state.repeat !== 'off' ? 'active' : ''}`} title="Повтор" onClick={engine.cycleRepeat}>
               <IconRepeat size={15} />
               {engine.state.repeat === 'one' && <span className="repeat-one">1</span>}
             </button>
@@ -4855,7 +4810,7 @@ export function App() {
         <div className="pb-right">
           <button
             className={`pb-btn ${currentEq.enabled ? 'active' : ''}`}
-            title="Эквалайзер (E)"
+            title="Эквалайзер"
             onClick={() => setEqOpen(true)}
           >
             <IconSliders size={16} />
@@ -4903,7 +4858,7 @@ export function App() {
           >
             <IconMusic size={16} />
           </button>
-          <button className={`pb-btn ${drawerTab === 'lyrics' ? 'active' : ''}`} title="Текст песни (L)" onClick={() => setDrawerTab(drawerTab === 'lyrics' ? null : 'lyrics')}>
+          <button className={`pb-btn ${drawerTab === 'lyrics' ? 'active' : ''}`} title="Текст песни" onClick={() => setDrawerTab(drawerTab === 'lyrics' ? null : 'lyrics')}>
             <IconLyrics size={16} />
           </button>
           <button className={`pb-btn ${drawerTab === 'queue' ? 'active' : ''}`} title="Очередь" onClick={() => setDrawerTab(drawerTab === 'queue' ? null : 'queue')}>
@@ -4928,7 +4883,7 @@ export function App() {
                 {Math.round((engine.state.muted ? 0 : engine.state.volume) * 100)}%
               </span>
             )}
-            <button className="pb-btn" title="Без звука (M)" onClick={engine.toggleMute}>
+            <button className="pb-btn" title="Без звука" onClick={engine.toggleMute}>
               {engine.state.muted || engine.state.volume <= 0.01 ? <IconMute size={16} /> : <IconVolume size={16} />}
             </button>
             <input
@@ -5090,6 +5045,7 @@ export function App() {
           if (!tr || tr.isRadio || tr.localPath) return;
           void handleAddOrDelete(tr, checkInLibrary(tr) ? 'library' : 'external');
         }}
+        onDislike={handleDislikeTrack}
         volume={engine.state.volume}
         muted={engine.state.muted}
         onVolumeChange={engine.setVolume}
@@ -5174,6 +5130,8 @@ export function App() {
         onClose={() => setShareCardTrack(null)}
         onNotify={pushToast}
       />
+
+      <TooltipLayer />
     </div>
   );
 }

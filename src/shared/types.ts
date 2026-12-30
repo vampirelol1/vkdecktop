@@ -51,6 +51,7 @@ export interface AppSettings {
   autoplaySimilar: boolean;
   autoCheckUpdates: boolean;
   playerBarStyle?: PlayerBarStyle;
+  capsuleDark?: boolean;
   equalizer: EqSettings;
   discordRpc: DiscordRpcSettings;
 }

@@ -4104,7 +4104,7 @@ impl VkApiClient {
             .filter(|s| !s.is_empty())
             .unwrap_or("common");
         let active_entity_id = entity_id.map(str::trim).filter(|s| !s.is_empty());
-        let target = count.clamp(6, 30);
+        let target = count.clamp(5, 30);
         let settings_json = if active_mix_id == "common" {
             settings
                 .as_ref()
@@ -4136,11 +4136,12 @@ impl VkApiClient {
         let mut failed_first = false;
         let mut empty_streak = 0usize;
 
-        for attempt in 0..12 {
-            if attempt >= 2 {
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        for attempt in 0..4 {
+            if attempt >= 1 {
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
             }
-            let mut params = vec![("mix_id", active_mix_id.to_string()), ("count", "10".into())];
+            let req_count = target.min(15).to_string();
+            let mut params = vec![("mix_id", active_mix_id.to_string()), ("count", req_count)];
             if let Some(eid) = active_entity_id {
                 params.push(("entity_id", eid.to_string()));
             }
@@ -4173,7 +4174,10 @@ impl VkApiClient {
                     } else {
                         empty_streak = 0;
                     }
-                    if tracks.len() >= target || empty_streak >= 3 {
+                    if (attempt == 0 && tracks.len() >= 5 && target <= 10)
+                        || tracks.len() >= target
+                        || empty_streak >= 2
+                    {
                         break;
                     }
                 }

@@ -793,10 +793,14 @@ export function HomePage({
           <div className="vk-amix-row">
             {topArtistMixes.map((a) => {
               const realPhoto = artistAvatars[a.name.toLowerCase()] || a.coverUrl;
+              const isAmixActive =
+                activeSubmixKey === `wave_preset:${a.name}` ||
+                activeSubmixTitle === `В стиле ${a.name}`;
+              const isAmixPlaying = isAmixActive && isPlaying;
               return (
                 <div
                   key={a.name}
-                  className="vk-amix-card"
+                  className={`vk-amix-card ${isAmixPlaying ? 'is-playing' : ''}`}
                   role="button"
                   tabIndex={0}
                   onKeyDown={onCardKey(() =>
@@ -835,6 +839,24 @@ export function HomePage({
                       <span className="vk-amix-photo fallback">{a.name.slice(0, 1).toUpperCase()}</span>
                     )}
                   </div>
+                  <button
+                    type="button"
+                    className={`algo-play-btn ${isAmixPlaying ? 'playing' : ''}`}
+                    title={isAmixPlaying ? `Пауза «В стиле ${a.name}»` : `Слушать «В стиле ${a.name}»`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (isAmixActive) {
+                        onTogglePlayPause();
+                      } else {
+                        onStartWavePreset(
+                          { mood: 'any', familiarity: 'any', language: 'any', seedArtist: a.name, label: `Микс: ${a.name}` },
+                          `В стиле ${a.name}`
+                        );
+                      }
+                    }}
+                  >
+                    {isAmixPlaying ? <IconPause size={18} /> : <IconPlay size={18} />}
+                  </button>
                 </div>
               );
             })}
@@ -867,11 +889,16 @@ export function HomePage({
                 const bgColor = pl.mainColor || '#0077ff';
                 const isPlPlaying = playingPlaylistKey === pl.key && isPlaying;
                 const isBakedCover = pl.playlistId === -21 && Boolean(pl.coverUrl);
+                const bakedSub = (pl.authorName || pl.subtitle || '').trim();
                 return (
                   <div
                     key={pl.key}
                     className={`vk-algo-card ${isPlPlaying ? 'is-playing' : ''}`}
-                    style={{ background: `linear-gradient(135deg, ${bgColor}, #1e293b)` }}
+                    style={{
+                      background: pl.coverUrl
+                        ? bgColor
+                        : `linear-gradient(135deg, ${bgColor}, #1e293b)`,
+                    }}
                     role="button"
                     tabIndex={0}
                     onKeyDown={onCardKey(() => onOpenPlaylist(pl))}
@@ -880,7 +907,13 @@ export function HomePage({
                     {pl.coverUrl && (
                       <img className="vk-algo-bg-img" src={pl.thumbUrl || pl.coverUrl} alt={pl.title} decoding="async" />
                     )}
-                    {!isBakedCover && (
+                    {isBakedCover ? (
+                      bakedSub ? (
+                        <div className="vk-algo-content baked-sub-only">
+                          <div className="algo-sub">{bakedSub}</div>
+                        </div>
+                      ) : null
+                    ) : (
                       <>
                         <div
                           className="vk-algo-scrim"
@@ -1507,9 +1540,26 @@ export function HomePage({
 
         {/* Real Server-Driven VK Catalog Blocks */}
         {catalogLoading && blocks.length === 0 ? (
-          <div className="home-loading-row">
-            <span className="spinner spinner-sm" />
-            <span>Загружаем каталог VK Музыки...</span>
+          <div className="home-catalog-skeleton" aria-hidden="true">
+            <div className="home-skel-panel">
+              <div className="skel-box home-skel-title" />
+              <div className="home-skel-algo-row">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <div className="skel-box home-skel-algo-card" key={i} />
+                ))}
+              </div>
+            </div>
+            <div className="home-skel-track-grid">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <div className="artist-skel-pop-item" key={i}>
+                  <div className="skel-box artist-skel-thumb" />
+                  <div className="artist-skel-lines">
+                    <div className="skel-box artist-skel-line lg" />
+                    <div className="skel-box artist-skel-line sm" />
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         ) : blocks.length > 0 ? (
           blocks.map((blk, idx) => renderCatalogBlock(blk, idx))

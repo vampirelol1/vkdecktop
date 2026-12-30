@@ -20,6 +20,7 @@ import {
   IconShare,
   IconShuffle,
   IconSwap,
+  IconThumbDown,
   IconVolume,
 } from './Icons';
 
@@ -43,6 +44,7 @@ interface Props {
   markReplaced?: boolean;
   isInLibrary: boolean;
   onToggleLike: () => void;
+  onDislike?: (track: VkTrack) => void;
   volume: number;
   muted: boolean;
   onVolumeChange: (v: number) => void;
@@ -100,6 +102,7 @@ export function FocusNowPlaying({
   markReplaced = true,
   isInLibrary,
   onToggleLike,
+  onDislike,
   volume,
   muted,
   onVolumeChange,
@@ -295,6 +298,7 @@ export function FocusNowPlaying({
         onRepeat={onRepeat}
         onSeek={onSeek}
         onToggleLike={onToggleLike}
+        onDislike={onDislike}
         onVolumeChange={onVolumeChange}
         onToggleMute={onToggleMute}
         onOpenShareCard={onOpenShareCard}
@@ -396,7 +400,7 @@ export function FocusNowPlaying({
             Кино
           </button>
         </div>
-        <button className="focus-close" title="Закрыть (Esc)" onClick={onClose}>
+        <button className="focus-close" title="Закрыть" onClick={onClose}>
           <IconClose size={20} />
         </button>
       </div>
@@ -438,14 +442,26 @@ export function FocusNowPlaying({
               <h2>{activeTrack.title}</h2>
               {markReplaced && activeTrack.isReplaced && <span className="replaced-pill">⇄ FckCensor</span>}
               {!activeTrack.isRadio && !activeTrack.localPath && (
-                <button
-                  type="button"
-                  className={`focus-heart-btn ${isInLibrary ? 'liked' : ''}`}
-                  title={isInLibrary ? 'Удалить из «Моей музыки» (H)' : 'Добавить в «Мою музыку» (H)'}
-                  onClick={onToggleLike}
-                >
-                  {isInLibrary ? <IconHeartFilled size={18} /> : <IconHeart size={18} />}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className={`focus-heart-btn ${isInLibrary ? 'liked' : ''}`}
+                    title={isInLibrary ? 'Удалить из «Моей музыки»' : 'Добавить в «Мою музыку»'}
+                    onClick={onToggleLike}
+                  >
+                    {isInLibrary ? <IconHeartFilled size={18} /> : <IconHeart size={18} />}
+                  </button>
+                  {onDislike && (
+                    <button
+                      type="button"
+                      className="focus-dislike-btn"
+                      title="Не нравится"
+                      onClick={() => onDislike(activeTrack)}
+                    >
+                      <IconThumbDown size={17} />
+                    </button>
+                  )}
+                </>
               )}
             </div>
             <p>
@@ -514,7 +530,7 @@ export function FocusNowPlaying({
               onVolumeChange(next);
             }}
           >
-            <button type="button" className="pb-btn" title="Без звука (M)" onClick={onToggleMute}>
+            <button type="button" className="pb-btn" title="Без звука" onClick={onToggleMute}>
               {muted || volume <= 0.01 ? <IconMute size={16} /> : <IconVolume size={16} />}
             </button>
             <input

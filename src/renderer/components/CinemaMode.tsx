@@ -31,6 +31,7 @@ import {
   IconRepeat,
   IconShare,
   IconShuffle,
+  IconThumbDown,
   IconVolume,
 } from './Icons';
 
@@ -62,6 +63,7 @@ interface Props {
   onRepeat: () => void;
   onSeek: (ratio: number) => void;
   onToggleLike: () => void;
+  onDislike?: (track: VkTrack) => void;
   onVolumeChange: (v: number) => void;
   onToggleMute: () => void;
   onOpenShareCard: () => void;
@@ -196,6 +198,7 @@ export function CinemaMode({
   onRepeat,
   onSeek,
   onToggleLike,
+  onDislike,
   onVolumeChange,
   onToggleMute,
   onOpenShareCard,
@@ -221,6 +224,26 @@ export function CinemaMode({
   const [scrubRatio, setScrubRatio] = useState<number | null>(null);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [browseIdx, setBrowseIdx] = useState<number | null>(null);
+  const browseTimerRef = useRef<number | null>(null);
+  const wheelAccumRef = useRef(0);
+
+  useEffect(() => {
+    setBrowseIdx(null);
+    if (browseTimerRef.current !== null) {
+      window.clearTimeout(browseTimerRef.current);
+      browseTimerRef.current = null;
+    }
+  }, [currentIndex]);
+
+  useEffect(() => {
+    return () => {
+      if (browseTimerRef.current !== null) {
+        window.clearTimeout(browseTimerRef.current);
+        browseTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const prevTimeRef = useRef(currentTime);
   useEffect(() => {
@@ -561,15 +584,80 @@ export function CinemaMode({
     window.addEventListener('pointercancel', onCancel);
   };
 
+  const safeCurrentIdx = queue.length > 0 ? Math.max(0, Math.min(queue.length - 1, currentIndex)) : 0;
+  const centerIdx =
+    browseIdx !== null && queue.length > 0
+      ? Math.max(0, Math.min(queue.length - 1, browseIdx))
+      : safeCurrentIdx;
+
   const miniQueueItems = useMemo(() => {
-    const start = Math.max(0, currentIndex);
-    return queue.slice(start, start + 5).map((item, offset) => ({
-      track: item,
-      absIdx: start + offset,
-      isCurrent: start + offset === currentIndex,
-      offset,
-    }));
-  }, [queue, currentIndex]);
+    if (queue.length === 0) return [];
+    const start = Math.max(0, centerIdx - 4);
+    const end = Math.min(queue.length - 1, centerIdx + 4);
+    const items: Array<{ track: VkTrack; absIdx: number; isCurrent: boolean; rel: number }> = [];
+    for (let absIdx = start; absIdx <= end; absIdx++) {
+      const item = queue[absIdx];
+      if (!item) continue;
+      items.push({
+        track: item,
+        absIdx,
+        isCurrent: absIdx === currentIndex,
+        rel: absIdx - centerIdx,
+      });
+    }
+    return items;
+  }, [queue, currentIndex, centerIdx]);
+
+  const wheelSlotStyle = (rel: number): CSSProperties => {
+    const absRel = Math.abs(rel);
+    const dir = Math.sign(rel);
+    let y = 0;
+    let x = 0;
+    let scale = 1;
+    let opacity = 1;
+    let zIndex = 5;
+    let pointerEvents: CSSProperties['pointerEvents'] = 'auto';
+    if (absRel === 1) {
+      y = dir * 66;
+      x = 4;
+      scale = 0.85;
+      opacity = 0.82;
+      zIndex = 4;
+    } else if (absRel === 2) {
+      y = dir * 120;
+      x = 9;
+      scale = 0.72;
+      opacity = 0.56;
+      zIndex = 3;
+    } else if (absRel === 3) {
+      y = dir * 166;
+      x = 14;
+      scale = 0.6;
+      opacity = 0.3;
+      zIndex = 2;
+    } else if (absRel >= 4) {
+      y = dir * 204;
+      x = 18;
+      scale = 0.5;
+      opacity = 0;
+      zIndex = 1;
+      pointerEvents = 'none';
+    }
+    return {
+      transform: `translate3d(${x}px, ${y}px, 0) scale(${scale})`,
+      opacity,
+      zIndex,
+      pointerEvents,
+    };
+  };
+
+  const scheduleBrowseSnapBack = (delayMs: number) => {
+    if (browseTimerRef.current !== null) window.clearTimeout(browseTimerRef.current);
+    browseTimerRef.current = window.setTimeout(() => {
+      setBrowseIdx(null);
+      browseTimerRef.current = null;
+    }, delayMs);
+  };
 
   const rootStyle = (palette
     ? {
@@ -647,7 +735,7 @@ export function CinemaMode({
               Кино
             </button>
           </div>
-          <button type="button" className="cinema-close-btn" title="Закрыть (Esc)" onClick={onClose}>
+          <button type="button" className="cinema-close-btn" title="Закрыть" onClick={onClose}>
             <IconClose size={20} />
           </button>
         </div>
@@ -680,11 +768,27 @@ export function CinemaMode({
         ) : null}
       </div>
 
-      {/* Layer 4: Bottom-Left Glass Mini-Queue (draggable reorder) */}
+      {/* Layer 4: Left-Center Animated Wheel Queue (draggable reorder + wheel browse) */}
       {miniQueueItems.length > 0 && (
         <div
-          className="cinema-mini-queue"
-          aria-label="Ближайшие треки"
+          className="cinema-mini-queue cinema-wheel-queue"
+          aria-label="Очередь воспроизведения"
+          onWheel={(e) => {
+            if (queue.length <= 1) return;
+            e.preventDefault();
+            e.stopPropagation();
+            resetIdle();
+            wheelAccumRef.current += e.deltaY;
+            if (Math.abs(wheelAccumRef.current) >= 32) {
+              const dir = Math.sign(wheelAccumRef.current);
+              wheelAccumRef.current = 0;
+              setBrowseIdx((prev) => {
+                const base = prev !== null ? prev : safeCurrentIdx;
+                return Math.max(0, Math.min(queue.length - 1, base + dir));
+              });
+            }
+            scheduleBrowseSnapBack(2200);
+          }}
           onMouseEnter={() => {
             controlsHoveredRef.current = true;
             setIsIdle(false);
@@ -692,10 +796,11 @@ export function CinemaMode({
           }}
           onMouseLeave={() => {
             controlsHoveredRef.current = false;
+            if (browseIdx !== null) scheduleBrowseSnapBack(900);
             resetIdle();
           }}
         >
-          {miniQueueItems.map(({ track: qt, absIdx, isCurrent, offset }) => (
+          {miniQueueItems.map(({ track: qt, absIdx, isCurrent, rel }) => (
             <div
               key={`${qt.key}-cq-${absIdx}`}
               draggable
@@ -720,14 +825,21 @@ export function CinemaMode({
                 setDragIdx(null);
                 setDragOverIdx(null);
               }}
-              onClick={() => onPlayFromQueue(queue, absIdx)}
-              className={`cinema-q-item ${isCurrent ? 'current' : ''} ${dragOverIdx === absIdx && dragIdx !== absIdx ? 'drag-over' : ''}`}
-              style={{ opacity: isCurrent ? 1 : Math.max(0.24, 0.84 - offset * 0.17) }}
+              onClick={() => {
+                if (browseTimerRef.current !== null) {
+                  window.clearTimeout(browseTimerRef.current);
+                  browseTimerRef.current = null;
+                }
+                setBrowseIdx(null);
+                onPlayFromQueue(queue, absIdx);
+              }}
+              className={`cinema-q-item ${isCurrent ? 'current' : ''} ${rel === 0 ? 'centered' : ''} ${dragOverIdx === absIdx && dragIdx !== absIdx ? 'drag-over' : ''}`}
+              style={wheelSlotStyle(rel)}
             >
               {qt.coverUrl ? (
-                <img className="cinema-q-cover" src={qt.coverUrl} alt="" />
+                <img className="cinema-q-cover" src={qt.thumbUrl || qt.coverUrl} alt="" decoding="async" />
               ) : (
-                <div className="cinema-q-cover fallback"><IconMusic size={13} /></div>
+                <div className="cinema-q-cover fallback"><IconMusic size={15} /></div>
               )}
               <div className="cinema-q-meta">
                 <div className="cinema-q-title">{qt.title}</div>
@@ -774,14 +886,26 @@ export function CinemaMode({
             </div>
           </div>
           {!track.isRadio && !track.localPath && (
-            <button
-              type="button"
-              className={`focus-heart-btn ${isInLibrary ? 'liked' : ''}`}
-              title={isInLibrary ? 'Удалить из «Моей музыки» (H)' : 'Добавить в «Мою музыку» (H)'}
-              onClick={onToggleLike}
-            >
-              {isInLibrary ? <IconHeartFilled size={16} /> : <IconHeart size={16} />}
-            </button>
+            <>
+              <button
+                type="button"
+                className={`focus-heart-btn ${isInLibrary ? 'liked' : ''}`}
+                title={isInLibrary ? 'Удалить из «Моей музыки»' : 'Добавить в «Мою музыку»'}
+                onClick={onToggleLike}
+              >
+                {isInLibrary ? <IconHeartFilled size={16} /> : <IconHeart size={16} />}
+              </button>
+              {onDislike && (
+                <button
+                  type="button"
+                  className="focus-dislike-btn"
+                  title="Не нравится"
+                  onClick={() => onDislike(track)}
+                >
+                  <IconThumbDown size={15} />
+                </button>
+              )}
+            </>
           )}
         </div>
 
@@ -805,7 +929,7 @@ export function CinemaMode({
           <button
             type="button"
             className={`pb-btn ${shuffle ? 'active' : ''}`}
-            title="Перемешать (S)"
+            title="Перемешать"
             onClick={onShuffle}
           >
             <IconShuffle size={15} />
@@ -822,7 +946,7 @@ export function CinemaMode({
           <button
             type="button"
             className={`pb-btn ${repeat !== 'off' ? 'active' : ''}`}
-            title="Повтор (R)"
+            title="Повтор"
             onClick={onRepeat}
           >
             <IconRepeat size={15} />
@@ -837,7 +961,7 @@ export function CinemaMode({
             onVolumeChange(Math.max(0, Math.min(1, volume + (e.deltaY < 0 ? 0.05 : -0.05))));
           }}
         >
-          <button type="button" className="pb-btn" title="Без звука (M)" onClick={onToggleMute}>
+          <button type="button" className="pb-btn" title="Без звука" onClick={onToggleMute}>
             {muted || volume <= 0.01 ? <IconMute size={15} /> : <IconVolume size={15} />}
           </button>
           <input

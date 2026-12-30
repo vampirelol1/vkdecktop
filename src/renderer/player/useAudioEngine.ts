@@ -68,6 +68,24 @@ interface PreloadedDeck {
 
 type CrossfadeMode = 'none' | 'auto' | 'manual';
 
+const PAUSE_FADE_SEC = 0.38;
+const RESUME_FADE_SEC = 0.34;
+const PAUSE_STOP_DELAY_MS = 430;
+
+function makeCosineFadeCurve(from: number, to: number, steps = 64): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(new ArrayBuffer(steps * 4));
+  const f = Math.max(0, Math.min(1, from));
+  const target = Math.max(0, Math.min(1, to));
+  for (let i = 0; i < steps; i++) {
+    const t = i / (steps - 1);
+    const u = 0.5 - 0.5 * Math.cos(t * Math.PI);
+    curve[i] = Math.max(0, Math.min(1, f + (target - f) * u));
+  }
+  curve[0] = f;
+  curve[steps - 1] = target;
+  return curve;
+}
+
 function makeEqualPowerCurves(startOutGain = 1.0, steps = 64): {
   fadeOut: Float32Array<ArrayBuffer>;
   fadeIn: Float32Array<ArrayBuffer>;
@@ -115,6 +133,7 @@ export function useAudioEngine(
   const normalizeVolumeRef = useRef<boolean>(normalizeVolume);
   const dryGainRef = useRef<GainNode | null>(null);
   const wetGainRef = useRef<GainNode | null>(null);
+  const masterFadeGainRef = useRef<GainNode | null>(null);
   const convolverRef = useRef<ConvolverNode | null>(null);
   const impulseBuffersRef = useRef<{ studio?: AudioBuffer; hall?: AudioBuffer }>({});
   const crossfadeSecRef = useRef(crossfadeSec);
@@ -328,6 +347,49 @@ export function useAudioEngine(
     }
     pausingRef.current = false;
   }, []);
+
+  const scheduleMasterFade = useCallback(
+    (to: number, durationSec: number, fromOverride?: number, startOffsetSec = 0) => {
+      const ctx = audioCtxRef.current;
+      const master = masterFadeGainRef.current;
+      if (!ctx || !master) return;
+      const now = ctx.currentTime;
+      const param = master.gain as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
+      const currentVal = Number.isFinite(master.gain.value)
+        ? Math.max(0, Math.min(1, master.gain.value))
+        : 1;
+      const start =
+        typeof fromOverride === 'number'
+          ? Math.max(0, Math.min(1, fromOverride))
+          : currentVal;
+      const target = Math.max(0, Math.min(1, to));
+      const dur = Math.max(0.01, durationSec);
+      const t0 = now + Math.max(0, startOffsetSec);
+
+      if (typeof param.cancelAndHoldAtTime === 'function' && startOffsetSec <= 0 && fromOverride === undefined) {
+        try {
+          param.cancelAndHoldAtTime(now);
+        } catch {
+          param.cancelScheduledValues(now);
+          param.setValueAtTime(start, now);
+        }
+      } else {
+        param.cancelScheduledValues(now);
+        param.setValueAtTime(start, now);
+        if (t0 > now) {
+          param.setValueAtTime(start, t0);
+        }
+      }
+
+      try {
+        param.setValueCurveAtTime(makeCosineFadeCurve(start, target, 64), t0, dur);
+      } catch {
+        param.setValueAtTime(start, t0);
+        param.linearRampToValueAtTime(target, t0 + dur);
+      }
+    },
+    []
+  );
 
   const stopDeck = useCallback((idx: 0 | 1) => {
     const decks = decksRef.current;
@@ -558,6 +620,9 @@ export function useAudioEngine(
         const wetGain = ctx.createGain();
         wetGain.gain.value = 0;
 
+        const masterFade = ctx.createGain();
+        masterFade.gain.value = 1.0;
+
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 512;
         analyser.smoothingTimeConstant = 0.78;
@@ -583,8 +648,9 @@ export function useAudioEngine(
         makeupGain.connect(dryGain);
         makeupGain.connect(convolver);
         convolver.connect(wetGain);
-        dryGain.connect(analyser);
-        wetGain.connect(analyser);
+        dryGain.connect(masterFade);
+        wetGain.connect(masterFade);
+        masterFade.connect(analyser);
         analyser.connect(ctx.destination);
 
         audioCtxRef.current = ctx;
@@ -596,6 +662,7 @@ export function useAudioEngine(
         dryGainRef.current = dryGain;
         convolverRef.current = convolver;
         wetGainRef.current = wetGain;
+        masterFadeGainRef.current = masterFade;
         analyserRef.current = analyser;
         applyFxSettings(eqRef.current);
         applyNormalization(normalizeVolumeRef.current);
@@ -795,6 +862,9 @@ export function useAudioEngine(
             setCurrentTime(0);
             setDuration(enriched.duration || 0);
             setError(null);
+            if (masterFadeGainRef.current && audioCtxRef.current && masterFadeGainRef.current.gain.value < 0.99) {
+              scheduleMasterFade(1.0, 0.30, masterFadeGainRef.current.gain.value);
+            }
             await targetAudio.play();
             return;
           }
@@ -817,12 +887,12 @@ export function useAudioEngine(
         const ctx = audioCtxRef.current!;
         const now = ctx.currentTime;
         oldDeck.gain!.gain.cancelScheduledValues(now);
-        oldDeck.gain!.gain.setValueAtTime(Math.max(0.0001, oldDeck.gain!.gain.value || 1.0), now);
-        oldDeck.gain!.gain.linearRampToValueAtTime(0.0001, now + 0.08);
+        oldDeck.gain!.gain.setValueAtTime(Math.max(0.0, oldDeck.gain!.gain.value || 1.0), now);
+        oldDeck.gain!.gain.linearRampToValueAtTime(0.0, now + 0.08);
         oldDeck.fadeTimer = window.setTimeout(() => {
           oldDeck.fadeTimer = null;
           if (oldIdx !== activeDeckIdxRef.current) stopDeck(oldIdx);
-        }, 90);
+        }, 130);
         setError(null);
         setIsLoading(true);
         setCurrentIndex(index);
@@ -949,6 +1019,9 @@ export function useAudioEngine(
           crossfadeTriggeredRef.current = false;
           setCurrentTrack(enriched);
           trackRef.current = enriched;
+          if (masterFadeGainRef.current && audioCtxRef.current && masterFadeGainRef.current.gain.value < 0.99) {
+            scheduleMasterFade(1.0, 0.30, 0.0, 0.012);
+          }
           await targetAudio.play();
         }
       };
@@ -1067,7 +1140,7 @@ export function useAudioEngine(
         setError(err instanceof Error ? err.message : 'Не удалось воспроизвести трек');
       }
     },
-    [cancelPendingPauseFade, clearDeckTimers, clearPreload, destroyDeckHls, ensureAudioGraph, runCrossfade, stopDeck, waitForDeckAudioStart]
+    [cancelPendingPauseFade, clearDeckTimers, clearPreload, destroyDeckHls, ensureAudioGraph, runCrossfade, scheduleMasterFade, stopDeck, waitForDeckAudioStart]
   );
 
   const preloadTrackOnStandby = useCallback(
@@ -1171,18 +1244,29 @@ export function useAudioEngine(
     }
     const activeDeck = decks[activeDeckIdxRef.current];
     const ctx = audioCtxRef.current;
+    const master = masterFadeGainRef.current;
     if (audio.paused || pausingRef.current) {
       cancelPendingPauseFade();
-      if (ctx && activeDeck.gain) {
+      if (ctx && master) {
         if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+        if (audio.paused) {
+          scheduleMasterFade(1.0, RESUME_FADE_SEC, 0.0, 0.012);
+          void audio.play().catch(() => {});
+        } else {
+          // Resumed mid-fade-out: smoothly reverse back up to 1.0 with zero jump
+          const cur = Math.max(0.0, Math.min(1.0, master.gain.value));
+          const remainingDur = Math.max(0.06, (1 - cur) * RESUME_FADE_SEC);
+          scheduleMasterFade(1.0, remainingDur, cur);
+        }
+      } else {
+        void audio.play().catch(() => {});
+      }
+      if (ctx && activeDeck.gain && activeDeck.gain.gain.value < 0.99) {
         const now = ctx.currentTime;
-        const startGain = audio.paused ? 0.0001 : Math.max(0.0001, Math.min(activeDeck.gain.gain.value || 0.0001, 0.25));
         activeDeck.gain.gain.cancelScheduledValues(now);
-        activeDeck.gain.gain.setValueAtTime(startGain, now);
-        activeDeck.gain.gain.linearRampToValueAtTime(1.0, now + 0.14);
+        activeDeck.gain.gain.setValueAtTime(1.0, now);
       }
       setIsPlaying(true);
-      void audio.play().catch(() => {});
     } else {
       const otherIdx: 0 | 1 = activeDeckIdxRef.current === 0 ? 1 : 0;
       const otherDeck = decks[otherIdx];
@@ -1190,29 +1274,22 @@ export function useAudioEngine(
         stopDeck(otherIdx);
       }
       setIsCrossfading(false);
-      if (ctx && activeDeck.gain) {
+      if (ctx && master) {
         pausingRef.current = true;
         setIsPlaying(false);
-        const now = ctx.currentTime;
-        const startGain = Math.max(0.0001, Math.min(1.0, activeDeck.gain.gain.value || 1.0));
-        activeDeck.gain.gain.cancelScheduledValues(now);
-        activeDeck.gain.gain.setValueAtTime(startGain, now);
-        activeDeck.gain.gain.linearRampToValueAtTime(0.0001, now + 0.14);
+        scheduleMasterFade(0.0, PAUSE_FADE_SEC);
         pauseFadeTimerRef.current = window.setTimeout(() => {
           pauseFadeTimerRef.current = null;
           pausingRef.current = false;
+          // Leave masterFadeGain at exact 0.0 while paused so Chromium's draining
+          // MediaElementAudioSourceNode buffer stays 100% silent (zero click/crackle).
           audio.pause();
-          if (audioCtxRef.current && activeDeck.gain) {
-            const t = audioCtxRef.current.currentTime;
-            activeDeck.gain.gain.cancelScheduledValues(t);
-            activeDeck.gain.gain.setValueAtTime(1.0, t);
-          }
-        }, 145);
+        }, PAUSE_STOP_DELAY_MS);
       } else {
         audio.pause();
       }
     }
-  }, [cancelPendingPauseFade, ensureAudioGraph, loadAndPlay, stopDeck]);
+  }, [cancelPendingPauseFade, ensureAudioGraph, loadAndPlay, scheduleMasterFade, stopDeck]);
 
   const playFromList = useCallback(
     (tracks: VkTrack[], startIndex: number) => {
@@ -1599,14 +1676,16 @@ export function useAudioEngine(
       setSleepRemainingSec((prev) => {
         if (prev <= 1) {
           setSleepModeState('off');
-          audioRef.current?.pause();
+          if (audioRef.current && !audioRef.current.paused && !pausingRef.current) {
+            togglePlayPause();
+          }
           return 0;
         }
         return prev - 1;
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [sleepMode]);
+  }, [sleepMode, togglePlayPause]);
 
   // Dual-deck (A/B) audio elements for true overlapping crossfade
   useEffect(() => {
@@ -1722,6 +1801,7 @@ export function useAudioEngine(
       bassBoostRef.current = null;
       dryGainRef.current = null;
       wetGainRef.current = null;
+      masterFadeGainRef.current = null;
       convolverRef.current = null;
       impulseBuffersRef.current = {};
     };
@@ -1754,7 +1834,9 @@ export function useAudioEngine(
         if (!audioRef.current || audioRef.current.paused) togglePlayPause();
       });
       navigator.mediaSession.setActionHandler('pause', () => {
-        audioRef.current?.pause();
+        if (audioRef.current && !audioRef.current.paused && !pausingRef.current) {
+          togglePlayPause();
+        }
       });
       navigator.mediaSession.setActionHandler('nexttrack', () => playNext(false));
       navigator.mediaSession.setActionHandler('previoustrack', () => playPrev());

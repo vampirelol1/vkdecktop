@@ -693,10 +693,29 @@ export function ArtistPage({
           {profile?.error && <div className="alert-err">{profile.error}</div>}
 
           {loading ? (
-            <div className="artist-skeleton">
-              {Array.from({ length: 6 }).map((_, i) => (
-                <div className="skeleton-row" key={i} />
-              ))}
+            <div className="artist-skeleton" aria-hidden="true">
+              <div className="skel-box artist-skel-heading" />
+              <div className="artist-skel-pop-grid">
+                {Array.from({ length: 9 }).map((_, i) => (
+                  <div className="artist-skel-pop-item" key={i}>
+                    <div className="skel-box artist-skel-thumb" />
+                    <div className="artist-skel-lines">
+                      <div className="skel-box artist-skel-line lg" />
+                      <div className="skel-box artist-skel-line sm" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="skel-box artist-skel-heading" />
+              <div className="artist-skel-rel-row">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <div className="artist-skel-rel-card" key={i}>
+                    <div className="skel-box artist-skel-cover" />
+                    <div className="skel-box artist-skel-line lg" />
+                    <div className="skel-box artist-skel-line sm" />
+                  </div>
+                ))}
+              </div>
             </div>
           ) : (
             <div className="vk-artist-sections">

@@ -40,6 +40,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoplaySimilar: true,
   autoCheckUpdates: true,
   playerBarStyle: 'classic',
+  capsuleDark: false,
   equalizer: {
     enabled: false,
     preset: 'flat',

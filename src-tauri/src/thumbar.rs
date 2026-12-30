@@ -46,13 +46,14 @@ mod imp {
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
     };
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
     use windows::Win32::UI::Shell::{
         DefSubclassProc, ITaskbarList3, RemoveWindowSubclass, SetWindowSubclass, TaskbarList,
         THB_FLAGS, THB_ICON, THB_TOOLTIP, THBF_ENABLED, THBN_CLICKED, THUMBBUTTON,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateIconIndirect, DestroyIcon, PostMessageW, RegisterWindowMessageW, HICON, ICONINFO,
-        WM_APP, WM_COMMAND, WM_NCDESTROY,
+        WM_APP, WM_COMMAND, WM_NCDESTROY, WM_SETTINGCHANGE,
     };
 
     use super::ThumbarManager;
@@ -69,6 +70,7 @@ mod imp {
         taskbar: Option<ITaskbarList3>,
         buttons_added: bool,
         is_playing: bool,
+        light_taskbar: bool,
         icon_prev: HICON,
         icon_play: HICON,
         icon_pause: HICON,
@@ -94,56 +96,86 @@ mod imp {
         }
     }
 
-    fn make_icon(kind: &str) -> HICON {
-        const S: i32 = 16;
+    fn is_light_taskbar() -> bool {
+        let subkey: Vec<u16> =
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+                .encode_utf16()
+                .collect();
+        let value_name: Vec<u16> = "SystemUsesLightTheme\0".encode_utf16().collect();
+        let mut data: u32 = 0;
+        let mut size: u32 = std::mem::size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey.as_ptr()),
+                PCWSTR(value_name.as_ptr()),
+                RRF_RT_REG_DWORD,
+                None,
+                Some(&mut data as *mut u32 as *mut c_void),
+                Some(&mut size),
+            )
+        };
+        status.is_ok() && data == 1
+    }
+
+    fn make_icon(kind: &str, light_taskbar: bool) -> HICON {
+        const S: i32 = 20;
         let mut pixels = vec![0u32; (S * S) as usize];
+        let (cr, cg, cb): (u32, u32, u32) = if light_taskbar {
+            (24, 27, 34)
+        } else {
+            (255, 255, 255)
+        };
         let set_px = |buf: &mut [u32], x: i32, y: i32, alpha: u8| {
             if (0..S).contains(&x) && (0..S).contains(&y) {
                 let a = alpha as u32;
-                // Premultiplied BGRA white
-                buf[(y * S + x) as usize] = (a << 24) | (a << 16) | (a << 8) | a;
+                let r = (cr * a) / 255;
+                let g = (cg * a) / 255;
+                let b = (cb * a) / 255;
+                // Premultiplied BGRA
+                buf[(y * S + x) as usize] = (a << 24) | (r << 16) | (g << 8) | b;
             }
         };
 
         match kind {
             "play" => {
-                for y in 2..=13 {
-                    let dist = (y as f32 - 7.5).abs();
-                    let w = ((6.0 - dist) * 1.45).round() as i32;
+                for y in 3..=16 {
+                    let dist = (y as f32 - 9.5).abs();
+                    let w = ((7.4 - dist) * 1.45).round() as i32;
                     for dx in 0..=w {
-                        set_px(&mut pixels, 4 + dx, y, 255);
+                        set_px(&mut pixels, 5 + dx, y, 255);
                     }
                 }
             }
             "pause" => {
-                for y in 2..=13 {
-                    for x in 3..=6 {
+                for y in 3..=16 {
+                    for x in 4..=7 {
                         set_px(&mut pixels, x, y, 255);
                     }
-                    for x in 9..=12 {
+                    for x in 12..=15 {
                         set_px(&mut pixels, x, y, 255);
                     }
                 }
             }
             "next" => {
-                for y in 3..=12 {
-                    let dist = (y as f32 - 7.5).abs();
-                    let w = ((4.8 - dist) * 1.35).round() as i32;
+                for y in 4..=15 {
+                    let dist = (y as f32 - 9.5).abs();
+                    let w = ((6.0 - dist) * 1.35).round() as i32;
                     for dx in 0..=w {
-                        set_px(&mut pixels, 3 + dx, y, 255);
+                        set_px(&mut pixels, 4 + dx, y, 255);
                     }
-                    set_px(&mut pixels, 11, y, 255);
-                    set_px(&mut pixels, 12, y, 255);
+                    set_px(&mut pixels, 14, y, 255);
+                    set_px(&mut pixels, 15, y, 255);
                 }
             }
             "prev" => {
-                for y in 3..=12 {
-                    set_px(&mut pixels, 3, y, 255);
+                for y in 4..=15 {
                     set_px(&mut pixels, 4, y, 255);
-                    let dist = (y as f32 - 7.5).abs();
-                    let w = ((4.8 - dist) * 1.35).round() as i32;
+                    set_px(&mut pixels, 5, y, 255);
+                    let dist = (y as f32 - 9.5).abs();
+                    let w = ((6.0 - dist) * 1.35).round() as i32;
                     for dx in 0..=w {
-                        set_px(&mut pixels, 12 - dx, y, 255);
+                        set_px(&mut pixels, 15 - dx, y, 255);
                     }
                 }
             }
@@ -178,6 +210,28 @@ mod imp {
             let _ = DeleteObject(mask_bmp.into());
             icon
         }
+    }
+
+    fn rebuild_icons(state: &mut SubclassState, light: bool) {
+        unsafe {
+            if !state.icon_prev.0.is_null() {
+                let _ = DestroyIcon(state.icon_prev);
+            }
+            if !state.icon_play.0.is_null() {
+                let _ = DestroyIcon(state.icon_play);
+            }
+            if !state.icon_pause.0.is_null() {
+                let _ = DestroyIcon(state.icon_pause);
+            }
+            if !state.icon_next.0.is_null() {
+                let _ = DestroyIcon(state.icon_next);
+            }
+        }
+        state.light_taskbar = light;
+        state.icon_prev = make_icon("prev", light);
+        state.icon_play = make_icon("play", light);
+        state.icon_pause = make_icon("pause", light);
+        state.icon_next = make_icon("next", light);
     }
 
     fn write_tip(dst: &mut [u16; 260], text: &str) {
@@ -268,6 +322,13 @@ mod imp {
             add_or_update_buttons(hwnd, state);
             return LRESULT(0);
         }
+        if msg == WM_SETTINGCHANGE {
+            let light = is_light_taskbar();
+            if light != state.light_taskbar {
+                rebuild_icons(state, light);
+                add_or_update_buttons(hwnd, state);
+            }
+        }
         if msg == WM_COMMAND {
             let hi = ((wparam.0 >> 16) & 0xFFFF) as u32;
             let lo = (wparam.0 & 0xFFFF) as u32;
@@ -305,16 +366,18 @@ mod imp {
         let msg_name: Vec<u16> = "TaskbarButtonCreated\0".encode_utf16().collect();
         let taskbar_msg = unsafe { RegisterWindowMessageW(PCWSTR(msg_name.as_ptr())) };
 
+        let light = is_light_taskbar();
         let state = Box::new(SubclassState {
             app: app.clone(),
             taskbar_msg,
             taskbar: None,
             buttons_added: false,
             is_playing: false,
-            icon_prev: make_icon("prev"),
-            icon_play: make_icon("play"),
-            icon_pause: make_icon("pause"),
-            icon_next: make_icon("next"),
+            light_taskbar: light,
+            icon_prev: make_icon("prev", light),
+            icon_play: make_icon("play", light),
+            icon_pause: make_icon("pause", light),
+            icon_next: make_icon("next", light),
         });
         let raw_ptr = Box::into_raw(state);
         let ok = unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, raw_ptr as usize) };
