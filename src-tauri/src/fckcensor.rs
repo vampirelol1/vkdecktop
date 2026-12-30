@@ -18,8 +18,11 @@ use crate::types::{
 const MANUAL_OVERRIDES_KEY: &str = "vkx_manual_overrides";
 const EXTRA_URL: &str =
     "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/list/extra.json";
+const SECONDARY_LIST_URL: &str =
+    "https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/list_v2.json";
 const YANDEX_API: &str = "https://api.music.yandex.net/tracks";
-const LRC_RED_CLIENT: &str = "FckCensorVK/0.5.6 (https://github.com/fcensor-data/FkCensorData)";
+const LRC_RED_CLIENT: &str = "FckCensorVK/0.6.0 (https://github.com/fcensor-data/FkCensorData)";
+const DURATION_TOLERANCE: f64 = 6.0;
 const MAX_LINES: usize = 600;
 const DEFAULT_LINE_MS: u64 = 4000;
 const MAX_ENTRIES: usize = 200_000;
@@ -710,6 +713,137 @@ fn compile_yandex_candidates(json: &Value) -> Vec<Value> {
     candidates
 }
 
+fn is_yandex_list(json: &Value) -> bool {
+    json.get("sources")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().any(|s| s.get("tracksStorages").is_some()))
+        .unwrap_or(false)
+}
+
+fn merge_yandex_candidates(primary: &[Value], secondary: &[Value]) -> (Vec<Value>, usize, usize) {
+    let mut out: Vec<Map<String, Value>> = Vec::new();
+    let mut by_id: HashMap<String, usize> = HashMap::new();
+    for c in primary {
+        let Some(obj) = c.as_object() else { continue };
+        let Some(id) = obj.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if let Some(&idx) = by_id.get(id) {
+            out[idx] = obj.clone();
+        } else {
+            by_id.insert(id.to_string(), out.len());
+            out.push(obj.clone());
+        }
+    }
+
+    let mut added = 0usize;
+    let mut enriched = 0usize;
+    const STR_FIELDS: [&str; 6] = ["title", "cover", "album", "albumType", "date", "ly"];
+    const NUM_FIELDS: [&str; 3] = ["year", "trackCount", "durationSec"];
+    const ARR_FIELDS: [&str; 2] = ["artists", "albumArtists"];
+
+    for s_val in secondary {
+        let Some(s) = s_val.as_object() else { continue };
+        let Some(id) = s.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(&idx) = by_id.get(id) else {
+            by_id.insert(id.to_string(), out.len());
+            out.push(s.clone());
+            added += 1;
+            continue;
+        };
+
+        let cur = &mut out[idx];
+        let mut changed = false;
+
+        let cur_needs_url = cur.get("titleOnly").and_then(|v| v.as_bool()).unwrap_or(false)
+            || cur
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(|x| x.is_empty())
+                .unwrap_or(true);
+        let sec_has_url = !s.get("titleOnly").and_then(|v| v.as_bool()).unwrap_or(false)
+            && s.get("url")
+                .and_then(|v| v.as_str())
+                .map(|x| !x.is_empty())
+                .unwrap_or(false);
+        if cur_needs_url && sec_has_url {
+            if let Some(url_val) = s.get("url") {
+                cur.insert("url".into(), url_val.clone());
+            }
+            cur.remove("titleOnly");
+            changed = true;
+            let cur_d = cur.get("durationSec").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let sec_d = s.get("durationSec").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if cur_d <= 0.0 && sec_d > 0.0 {
+                if let Some(d_val) = s.get("durationSec") {
+                    cur.insert("durationSec".into(), d_val.clone());
+                }
+            }
+        }
+
+        for k in STR_FIELDS {
+            let cur_empty = cur
+                .get(k)
+                .and_then(|v| v.as_str())
+                .map(|x| x.is_empty())
+                .unwrap_or(true);
+            if cur_empty {
+                if let Some(sv) = s.get(k).and_then(|v| v.as_str()).filter(|x| !x.is_empty()) {
+                    cur.insert(k.into(), Value::String(sv.to_string()));
+                    changed = true;
+                }
+            }
+        }
+
+        for k in NUM_FIELDS {
+            let cur_val = cur.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let sec_val = s.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if cur_val <= 0.0 && sec_val > 0.0 {
+                if let Some(sv) = s.get(k) {
+                    cur.insert(k.into(), sv.clone());
+                    changed = true;
+                }
+            }
+        }
+
+        for k in ARR_FIELDS {
+            let cur_empty = cur
+                .get(k)
+                .and_then(|v| v.as_array())
+                .map(|a| a.is_empty())
+                .unwrap_or(true);
+            if cur_empty {
+                if let Some(arr) = s.get(k).and_then(|v| v.as_array()).filter(|a| !a.is_empty()) {
+                    cur.insert(k.into(), Value::Array(arr.clone()));
+                    changed = true;
+                }
+            }
+        }
+
+        let cur_d = cur.get("durationSec").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let sec_d = s.get("durationSec").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let has_alt = cur
+            .get("altDurationSec")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            > 0.0;
+        if cur_d > 0.0 && sec_d > 0.0 && (cur_d - sec_d).abs() > DURATION_TOLERANCE && !has_alt {
+            if let Some(d_val) = s.get("durationSec") {
+                cur.insert("altDurationSec".into(), d_val.clone());
+                changed = true;
+            }
+        }
+
+        if changed {
+            enriched += 1;
+        }
+    }
+
+    (out.into_iter().map(Value::Object).collect(), added, enriched)
+}
+
 fn compile_native_entries(json: &Value) -> Vec<Value> {
     let sources: Vec<&Value> = if let Some(arr) = json.get("sources").and_then(|v| v.as_array()) {
         arr.iter().collect()
@@ -895,11 +1029,31 @@ fn build_name_entries(candidates: &[Value], names: &Map<String, Value>) -> (Vec<
         );
         let ly = c.get("ly").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
 
+        let mut ds: Vec<f64> = Vec::new();
+        let mut add_alt_dur = |sec: f64| {
+            if sec > 0.0
+                && d > 0.0
+                && (sec - d).abs() > DURATION_TOLERANCE
+                && !ds.iter().any(|x| (*x - sec).abs() <= DURATION_TOLERANCE)
+            {
+                ds.push(sec);
+            }
+        };
+        if let Some(nd) = n.and_then(|nv| nv.get("d").and_then(|v| v.as_f64())) {
+            add_alt_dur(nd);
+        }
+        if let Some(alt) = c.get("altDurationSec").and_then(|v| v.as_f64()) {
+            add_alt_dur(alt);
+        }
+
         for t in titles {
             let mut e = Map::new();
             e.insert("t".into(), Value::String(t));
             e.insert("a".into(), json!(artists));
             e.insert("d".into(), json!(d));
+            if !ds.is_empty() {
+                e.insert("ds".into(), json!(ds));
+            }
             e.insert("u".into(), Value::String(u.to_string()));
             if !display_title.is_empty() {
                 e.insert("T".into(), Value::String(display_title.to_string()));
@@ -943,7 +1097,7 @@ impl FckCensorRuntime {
             .and_then(|p| fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .and_then(|v| v.get("version").and_then(|x| x.as_str()).map(String::from))
-            .unwrap_or_else(|| "0.5.6".to_string());
+            .unwrap_or_else(|| "0.6.0".to_string());
 
         let loaded = fs::read_to_string(&storage_path)
             .ok()
@@ -1196,23 +1350,239 @@ impl FckCensorRuntime {
         if !has_data {
             return true;
         }
+        let default_list_url = FckCensorSettings::default().list_url;
+        if settings.list_url.trim() == default_list_url.trim() {
+            let remote_meta = guard.get("remote_meta");
+            let kind = remote_meta
+                .and_then(|m| m.get("kind"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let secondary_merged = remote_meta
+                .and_then(|m| m.get("secondaryMerged"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if kind == "yandex" && !secondary_merged {
+                return true;
+            }
+        }
         let max_age_ms = (settings.refresh_hours.max(1) as u64) * 3_600_000;
         now_ms().saturating_sub(checked_at) > max_age_ms
+    }
+
+    async fn fetch_secondary_yandex_list(&self, force: bool) -> (Vec<Value>, bool) {
+        let (old_meta, old_candidates) = {
+            let Ok(st) = self.storage.read() else {
+                return (Vec::new(), false);
+            };
+            let meta = st
+                .get("secondary_meta")
+                .cloned()
+                .filter(|v| v.is_object())
+                .unwrap_or_else(|| json!({}));
+            let cands = st
+                .get("secondary_candidates")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            (meta, cands)
+        };
+
+        let mut req = self.client.get(SECONDARY_LIST_URL);
+        if !force
+            && old_meta.get("url").and_then(|v| v.as_str()) == Some(SECONDARY_LIST_URL)
+        {
+            if let Some(etag) = old_meta.get("etag").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                req = req.header("If-None-Match", etag);
+            }
+        }
+
+        let res = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                self.patch_obj_field(
+                    "secondary_meta",
+                    json!({
+                        "url": SECONDARY_LIST_URL,
+                        "checkedAt": now_ms(),
+                        "error": e.to_string(),
+                    }),
+                );
+                return (old_candidates, false);
+            }
+        };
+
+        let status = res.status().as_u16();
+        if status == 304 {
+            self.patch_obj_field(
+                "secondary_meta",
+                json!({
+                    "url": SECONDARY_LIST_URL,
+                    "checkedAt": now_ms(),
+                    "error": "",
+                }),
+            );
+            return (old_candidates, false);
+        }
+
+        if !res.status().is_success() {
+            let msg = format!("HTTP {status}");
+            self.patch_obj_field(
+                "secondary_meta",
+                json!({
+                    "url": SECONDARY_LIST_URL,
+                    "checkedAt": now_ms(),
+                    "error": msg,
+                }),
+            );
+            return (old_candidates, false);
+        }
+
+        let etag = res
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+
+        if res.content_length().unwrap_or(0) > MAX_BYTES as u64 {
+            self.patch_obj_field(
+                "secondary_meta",
+                json!({
+                    "url": SECONDARY_LIST_URL,
+                    "checkedAt": now_ms(),
+                    "error": "Второй список слишком большой",
+                }),
+            );
+            return (old_candidates, false);
+        }
+
+        let bytes = match res.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                self.patch_obj_field(
+                    "secondary_meta",
+                    json!({
+                        "url": SECONDARY_LIST_URL,
+                        "checkedAt": now_ms(),
+                        "error": e.to_string(),
+                    }),
+                );
+                return (old_candidates, false);
+            }
+        };
+
+        if bytes.len() > MAX_BYTES {
+            self.patch_obj_field(
+                "secondary_meta",
+                json!({
+                    "url": SECONDARY_LIST_URL,
+                    "checkedAt": now_ms(),
+                    "error": "Второй список слишком большой",
+                }),
+            );
+            return (old_candidates, false);
+        }
+
+        let parsed: Value = match serde_json::from_slice(&bytes) {
+            Ok(v) => v,
+            Err(_) => {
+                self.patch_obj_field(
+                    "secondary_meta",
+                    json!({
+                        "url": SECONDARY_LIST_URL,
+                        "checkedAt": now_ms(),
+                        "error": "Ответ второго списка не является JSON",
+                    }),
+                );
+                return (old_candidates, false);
+            }
+        };
+
+        if !is_yandex_list(&parsed) {
+            self.patch_obj_field(
+                "secondary_meta",
+                json!({
+                    "url": SECONDARY_LIST_URL,
+                    "checkedAt": now_ms(),
+                    "error": "Второй список не в формате FckCensor",
+                }),
+            );
+            return (old_candidates, false);
+        }
+
+        let candidates = compile_yandex_candidates(&parsed);
+        let now = now_ms();
+        let snap = {
+            let mut st = self.storage.write().unwrap_or_else(|e| e.into_inner());
+            let obj = st.as_object_mut().unwrap();
+            obj.insert("secondary_candidates".into(), json!(candidates));
+            obj.insert(
+                "secondary_meta".into(),
+                json!({
+                    "url": SECONDARY_LIST_URL,
+                    "etag": etag,
+                    "fetchedAt": now,
+                    "checkedAt": now,
+                    "count": candidates.len(),
+                    "error": "",
+                }),
+            );
+            st.clone()
+        };
+        self.save_storage(&snap);
+        (candidates, true)
     }
 
     pub async fn refresh_database(&self) -> Result<(), String> {
         let _guard = self.refresh_lock.lock().await;
         let settings = self.get_settings();
+        let default_list_url = FckCensorSettings::default().list_url;
+        let use_secondary = settings.list_url.trim() == default_list_url.trim();
 
         // 1. Fetch main list
-        if !settings.list_url.trim().is_empty() {
-            let prev_etag = self
+        if settings.list_url.trim().is_empty() {
+            let had_url = self
+                .storage
+                .read()
+                .ok()
+                .and_then(|s| {
+                    s.get("remote_meta")
+                        .and_then(|m| m.get("url"))
+                        .and_then(|u| u.as_str())
+                        .map(|u| !u.is_empty())
+                })
+                .unwrap_or(false);
+            if had_url {
+                let snap = {
+                    let mut st = self.storage.write().unwrap_or_else(|e| e.into_inner());
+                    let obj = st.as_object_mut().unwrap();
+                    obj.insert("native_entries".into(), json!([]));
+                    obj.insert("remote_meta".into(), json!({}));
+                    obj.insert("yandex_candidates".into(), json!([]));
+                    obj.insert("primary_candidates".into(), json!([]));
+                    obj.insert("secondary_candidates".into(), json!([]));
+                    obj.insert("secondary_meta".into(), json!({}));
+                    obj.insert("yandex_meta".into(), json!({}));
+                    st.clone()
+                };
+                self.save_storage(&snap);
+            }
+        } else {
+            let (prev_etag, prev_kind, prev_secondary_merged) = self
                 .storage
                 .read()
                 .ok()
                 .and_then(|s| s.get("remote_meta").cloned())
-                .filter(|m| m.get("url").and_then(|u| u.as_str()) == Some(settings.list_url.as_str()))
-                .and_then(|m| m.get("etag").and_then(|e| e.as_str()).map(String::from))
+                .map(|m| {
+                    let etag = if m.get("url").and_then(|u| u.as_str()) == Some(settings.list_url.as_str()) {
+                        m.get("etag").and_then(|e| e.as_str()).unwrap_or("").to_string()
+                    } else {
+                        String::new()
+                    };
+                    let kind = m.get("kind").and_then(|k| k.as_str()).unwrap_or("").to_string();
+                    let merged = m.get("secondaryMerged").and_then(|v| v.as_bool()).unwrap_or(false);
+                    (etag, kind, merged)
+                })
                 .unwrap_or_default();
 
             let mut req = self.client.get(settings.list_url.trim());
@@ -1222,7 +1592,50 @@ impl FckCensorRuntime {
             let res = req.send().await.map_err(|e| format!("Ошибка загрузки списка: {e}"))?;
             let status = res.status().as_u16();
             if status == 304 {
-                self.patch_obj_field("remote_meta", json!({ "checkedAt": now_ms(), "error": "" }));
+                if use_secondary && prev_kind == "yandex" {
+                    let (sec_candidates, sec_changed) = self.fetch_secondary_yandex_list(false).await;
+                    if sec_changed || (!prev_secondary_merged && !sec_candidates.is_empty()) {
+                        let primary = {
+                            let st = self.storage.read().unwrap_or_else(|e| e.into_inner());
+                            let stored_primary = st
+                                .get("primary_candidates")
+                                .and_then(|v| v.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                            if !stored_primary.is_empty() {
+                                stored_primary
+                            } else {
+                                st.get("yandex_candidates")
+                                    .and_then(|v| v.as_array())
+                                    .cloned()
+                                    .unwrap_or_default()
+                            }
+                        };
+                        let (merged_candidates, added, _) =
+                            merge_yandex_candidates(&primary, &sec_candidates);
+                        let merged_len = merged_candidates.len();
+                        let snap = {
+                            let mut st = self.storage.write().unwrap_or_else(|e| e.into_inner());
+                            let obj = st.as_object_mut().unwrap();
+                            obj.insert("primary_candidates".into(), json!(primary));
+                            obj.insert("yandex_candidates".into(), json!(merged_candidates));
+                            let target = obj.entry("remote_meta").or_insert_with(|| json!({}));
+                            if let Some(t_obj) = target.as_object_mut() {
+                                t_obj.insert("checkedAt".into(), json!(now_ms()));
+                                t_obj.insert("error".into(), json!(""));
+                                t_obj.insert("count".into(), json!(merged_len));
+                                t_obj.insert("secondaryCount".into(), json!(added));
+                                t_obj.insert("secondaryMerged".into(), json!(true));
+                            }
+                            st.clone()
+                        };
+                        self.save_storage(&snap);
+                    } else {
+                        self.patch_obj_field("remote_meta", json!({ "checkedAt": now_ms(), "error": "" }));
+                    }
+                } else {
+                    self.patch_obj_field("remote_meta", json!({ "checkedAt": now_ms(), "error": "" }));
+                }
             } else if res.status().is_success() {
                 let etag = res
                     .headers()
@@ -1236,54 +1649,73 @@ impl FckCensorRuntime {
                 }
                 let parsed: Value =
                     serde_json::from_slice(&bytes).map_err(|_| "Ответ не является JSON".to_string())?;
-                let is_yandex = parsed
-                    .get("sources")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| arr.iter().any(|s| s.get("tracksStorages").is_some()))
-                    .unwrap_or(false);
+                let is_yandex = is_yandex_list(&parsed);
 
-                let snap = {
-                    let mut st = self.storage.write().unwrap_or_else(|e| e.into_inner());
-                    let obj = st.as_object_mut().unwrap();
-                    if is_yandex {
-                        let candidates = compile_yandex_candidates(&parsed);
-                        let count = candidates.len();
-                        obj.insert("yandex_candidates".into(), json!(candidates));
+                if is_yandex {
+                    let primary = compile_yandex_candidates(&parsed);
+                    let (final_candidates, added, secondary_merged) = if use_secondary {
+                        let (sec_candidates, _) = self.fetch_secondary_yandex_list(false).await;
+                        let (merged, added, _) = merge_yandex_candidates(&primary, &sec_candidates);
+                        (merged, added, !sec_candidates.is_empty())
+                    } else {
+                        (primary.clone(), 0, false)
+                    };
+                    let count = final_candidates.len();
+                    let now = now_ms();
+                    let snap = {
+                        let mut st = self.storage.write().unwrap_or_else(|e| e.into_inner());
+                        let obj = st.as_object_mut().unwrap();
+                        obj.insert("primary_candidates".into(), json!(primary));
+                        obj.insert("yandex_candidates".into(), json!(final_candidates));
                         obj.insert("native_entries".into(), json!([]));
+                        if !use_secondary {
+                            obj.insert("secondary_candidates".into(), json!([]));
+                        }
                         obj.insert(
                             "remote_meta".into(),
                             json!({
                                 "url": settings.list_url,
                                 "etag": etag,
-                                "fetchedAt": now_ms(),
-                                "checkedAt": now_ms(),
+                                "fetchedAt": now,
+                                "checkedAt": now,
                                 "error": "",
                                 "kind": "yandex",
-                                "count": count
+                                "count": count,
+                                "secondaryCount": added,
+                                "secondaryMerged": secondary_merged
                             }),
                         );
-                    } else {
-                        let entries = compile_native_entries(&parsed);
-                        let count = entries.len();
+                        st.clone()
+                    };
+                    self.save_storage(&snap);
+                } else {
+                    let entries = compile_native_entries(&parsed);
+                    let count = entries.len();
+                    let now = now_ms();
+                    let snap = {
+                        let mut st = self.storage.write().unwrap_or_else(|e| e.into_inner());
+                        let obj = st.as_object_mut().unwrap();
                         obj.insert("native_entries".into(), json!(entries));
                         obj.insert("remote_entries".into(), json!(entries));
+                        obj.insert("primary_candidates".into(), json!([]));
+                        obj.insert("secondary_candidates".into(), json!([]));
                         obj.insert("yandex_candidates".into(), json!([]));
                         obj.insert(
                             "remote_meta".into(),
                             json!({
                                 "url": settings.list_url,
                                 "etag": etag,
-                                "fetchedAt": now_ms(),
-                                "checkedAt": now_ms(),
+                                "fetchedAt": now,
+                                "checkedAt": now,
                                 "error": "",
                                 "kind": "native",
                                 "count": count
                             }),
                         );
-                    }
-                    st.clone()
-                };
-                self.save_storage(&snap);
+                        st.clone()
+                    };
+                    self.save_storage(&snap);
+                }
             } else {
                 let msg = format!("HTTP {status}");
                 self.patch_obj_field("remote_meta", json!({ "url": settings.list_url, "checkedAt": now_ms(), "error": msg }));
@@ -1930,5 +2362,97 @@ mod tests {
         assert_eq!(ts[0].words.len(), 2);
         assert_eq!(ts[0].words[1].text, "world");
         assert_eq!(ts[0].words[1].begin, 1600);
+    }
+
+    #[test]
+    fn merge_yandex_candidates_adds_enriches_and_tracks_alt_duration() {
+        let primary = vec![
+            json!({
+                "id": "100",
+                "url": "",
+                "titleOnly": true,
+                "title": "",
+                "durationSec": 180
+            }),
+            json!({
+                "id": "200",
+                "url": "https://cdn.example.com/200.mp3",
+                "title": "Primary Track",
+                "durationSec": 180
+            }),
+        ];
+        let secondary = vec![
+            json!({
+                "id": "100",
+                "url": "https://cdn.example.com/100.mp3",
+                "title": "Upgraded Title",
+                "cover": "cover.jpg",
+                "artists": ["Artist One"],
+                "durationSec": 195
+            }),
+            json!({
+                "id": "200",
+                "url": "https://cdn.example.com/200-alt.mp3",
+                "durationSec": 210
+            }),
+            json!({
+                "id": "300",
+                "url": "https://cdn.example.com/300.mp3",
+                "title": "Brand New",
+                "artists": ["Artist Two"],
+                "durationSec": 150
+            }),
+        ];
+
+        let (merged, added, enriched) = merge_yandex_candidates(&primary, &secondary);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(added, 1);
+        assert_eq!(enriched, 2);
+
+        let m0 = &merged[0];
+        assert_eq!(m0["url"], "https://cdn.example.com/100.mp3");
+        assert!(m0.get("titleOnly").is_none());
+        assert_eq!(m0["title"], "Upgraded Title");
+        assert_eq!(m0["cover"], "cover.jpg");
+        assert_eq!(m0["artists"], json!(["Artist One"]));
+        assert_eq!(m0["durationSec"], 180);
+        assert_eq!(m0["altDurationSec"], 195);
+
+        let m1 = &merged[1];
+        assert_eq!(m1["url"], "https://cdn.example.com/200.mp3");
+        assert_eq!(m1["title"], "Primary Track");
+        assert_eq!(m1["altDurationSec"], 210);
+
+        let m2 = &merged[2];
+        assert_eq!(m2["id"], "300");
+        assert_eq!(m2["title"], "Brand New");
+    }
+
+    #[test]
+    fn build_name_entries_emits_alternate_durations() {
+        let candidates = vec![json!({
+            "id": "555",
+            "title": "Dual Duration",
+            "artists": ["Test Artist"],
+            "durationSec": 180,
+            "altDurationSec": 210,
+            "url": "https://cdn.example.com/555.mp3"
+        })];
+        let mut names = Map::new();
+        names.insert(
+            "555".into(),
+            json!({
+                "t": "Dual Duration",
+                "a": ["Test Artist"],
+                "d": 212
+            }),
+        );
+
+        let (entries, unresolved) = build_name_entries(&candidates, &names);
+        assert_eq!(unresolved, 0);
+        assert_eq!(entries.len(), 1);
+        let ds = entries[0]["ds"].as_array().expect("ds should be emitted");
+        assert_eq!(ds.len(), 1);
+        assert_eq!(ds[0].as_f64().unwrap(), 212.0);
     }
 }

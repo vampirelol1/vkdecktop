@@ -34,6 +34,7 @@ struct NameEntry {
     t: String,
     a: Vec<String>,
     d: f64,
+    ds: Vec<f64>,
     u: String,
     display_title: Option<String>,
     cv: Option<String>,
@@ -208,6 +209,16 @@ impl FckCensorMatcher {
                     t: t.to_string(),
                     a: a.clone(),
                     d: obj.get("d").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    ds: obj
+                        .get("ds")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|x| x.as_f64())
+                                .filter(|&x| x > 0.0)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                     u: obj
                         .get("u")
                         .and_then(|v| v.as_str())
@@ -230,6 +241,22 @@ impl FckCensorMatcher {
         }
     }
 
+    fn min_duration_diff(entry: &NameEntry, duration: f64) -> Option<f64> {
+        if entry.d <= 0.0 {
+            return None;
+        }
+        let mut best = (entry.d - duration).abs();
+        for &alt in &entry.ds {
+            if alt > 0.0 {
+                let d = (alt - duration).abs();
+                if d < best {
+                    best = d;
+                }
+            }
+        }
+        Some(best)
+    }
+
     fn pick_by_duration<'a>(candidates: &[&'a NameEntry], duration: f64) -> Option<&'a NameEntry> {
         if candidates.is_empty() {
             return None;
@@ -246,14 +273,13 @@ impl FckCensorMatcher {
         let mut best_playable = false;
         for &c in candidates {
             let playable = !c.u.is_empty();
-            if c.d <= 0.0 {
+            let Some(diff) = Self::min_duration_diff(c, duration) else {
                 if best.is_none() || (playable && !best_playable && best_diff == f64::INFINITY) {
                     best = Some(c);
                     best_playable = playable;
                 }
                 continue;
-            }
-            let diff = (c.d - duration).abs();
+            };
             if diff <= 15.0 {
                 let is_better = match (playable, best_playable) {
                     (true, false) => true,
@@ -628,6 +654,7 @@ mod tests {
             t: "song".into(),
             a: vec!["artist".into()],
             d: 180.0,
+            ds: Vec::new(),
             u: String::new(),
             display_title: Some("Song".into()),
             cv: None,
@@ -637,6 +664,7 @@ mod tests {
             t: "song".into(),
             a: vec!["artist".into()],
             d: 180.0,
+            ds: Vec::new(),
             u: "https://cdn.example.com/song.mp3".into(),
             display_title: Some("Song".into()),
             cv: None,
@@ -647,5 +675,32 @@ mod tests {
         assert_eq!(picked_tie.u, "https://cdn.example.com/song.mp3");
         let picked_zero = FckCensorMatcher::pick_by_duration(&cands, 0.0).unwrap();
         assert_eq!(picked_zero.u, "https://cdn.example.com/song.mp3");
+    }
+
+    #[test]
+    fn pick_by_duration_matches_alternate_duration() {
+        let without_alt = NameEntry {
+            t: "song".into(),
+            a: vec!["artist".into()],
+            d: 180.0,
+            ds: Vec::new(),
+            u: "https://cdn.example.com/song.mp3".into(),
+            display_title: Some("Song".into()),
+            cv: None,
+            ly: None,
+        };
+        let with_alt = NameEntry {
+            t: "song".into(),
+            a: vec!["artist".into()],
+            d: 180.0,
+            ds: vec![210.0],
+            u: "https://cdn.example.com/song-alt.mp3".into(),
+            display_title: Some("Song".into()),
+            cv: None,
+            ly: None,
+        };
+        assert!(FckCensorMatcher::pick_by_duration(&[&without_alt], 211.0).is_none());
+        let hit = FckCensorMatcher::pick_by_duration(&[&with_alt], 211.0).unwrap();
+        assert_eq!(hit.u, "https://cdn.example.com/song-alt.mp3");
     }
 }

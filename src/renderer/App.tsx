@@ -4193,7 +4193,7 @@ export function App() {
             <div className="page m3-page" key="page-fck">
               <div className="m3-page-head">
                 <div>
-                  <h1>FckCensor VK v{fck?.version ?? '0.5.6'}</h1>
+                  <h1>FckCensor VK v{fck?.version ?? '0.6.0'}</h1>
                   <p className="m3-page-sub">Автоматическая и ручная подмена цензурных и удалённых треков</p>
                 </div>
                 <span className={`m3-status-pill ${fckOn ? 'state-up-to-date' : 'state-idle'}`}>
