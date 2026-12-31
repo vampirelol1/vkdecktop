@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   AppPage,
   CustomPlaylist,
@@ -29,7 +29,9 @@ import {
   IconThumbDown,
 } from './Icons';
 import { ArtistLinks } from './ArtistLinks';
+import { toCachedCoverUrl } from '../utils/coverCache';
 import { PlaylistCoverOverlay } from './PlaylistCoverOverlay';
+import { SmoothCover } from './SmoothCover';
 import type { ListeningStats } from './StatsPage';
 import { describeMixSettings } from './WaveSettingsModal';
 
@@ -283,20 +285,26 @@ function TiltedCollage({
   fallbackIcon?: React.ReactNode;
 }) {
   const covers = tracks
-    .map((t) => t.coverUrl)
+    .map((t) => t.thumbUrl || t.coverUrl)
     .filter(Boolean)
     .filter((u, idx, arr) => arr.indexOf(u) === idx)
-    .slice(0, 2);
+    .slice(0, 3);
 
   return (
     <div className="vk-sq-art" style={{ background: gradient }}>
-      {covers.length >= 2 ? (
+      {covers.length >= 3 ? (
+        <div className="vk-sq-tilt-wrap three">
+          <SmoothCover className="vk-sq-tilt t-left" src={covers[1]} keepPrevious fallback={null} />
+          <SmoothCover className="vk-sq-tilt t-center" src={covers[0]} keepPrevious fallback={null} />
+          <SmoothCover className="vk-sq-tilt t-right" src={covers[2]} keepPrevious fallback={null} />
+        </div>
+      ) : covers.length === 2 ? (
         <div className="vk-sq-tilt-wrap">
-          <img className="vk-sq-tilt a" src={covers[0]} alt="" />
-          <img className="vk-sq-tilt b" src={covers[1]} alt="" />
+          <SmoothCover className="vk-sq-tilt a" src={covers[0]} keepPrevious fallback={null} />
+          <SmoothCover className="vk-sq-tilt b" src={covers[1]} keepPrevious fallback={null} />
         </div>
       ) : covers.length === 1 ? (
-        <img className="vk-sq-tilt single" src={covers[0]} alt="" />
+        <SmoothCover className="vk-sq-tilt single" src={covers[0]} keepPrevious fallback={null} />
       ) : (
         <div className="vk-sq-fallback">{fallbackIcon ?? <IconMusic size={34} />}</div>
       )}
@@ -304,7 +312,7 @@ function TiltedCollage({
   );
 }
 
-export function HomePage({
+export const HomePage = memo(function HomePage({
   cacheOwnerId,
   mixCategories,
   mixSettings,
@@ -626,7 +634,7 @@ export function HomePage({
         {rank !== undefined && <span className="chart-rank">{rank}</span>}
         <div className="similar-cover-wrap">
           {t.coverUrl ? (
-            <img src={t.thumbUrl || t.coverUrl} alt="" loading="lazy" decoding="async" />
+            <img src={toCachedCoverUrl(t.thumbUrl || t.coverUrl)} alt="" loading="lazy" decoding="async" />
           ) : (
             <div className="tr-cover-empty"><IconMusic size={15} /></div>
           )}
@@ -917,7 +925,7 @@ export function HomePage({
                     onClick={() => onOpenPlaylist(pl)}
                   >
                     {pl.coverUrl && (
-                      <img className="vk-algo-bg-img" src={pl.thumbUrl || pl.coverUrl} alt={pl.title} decoding="async" />
+                      <img className="vk-algo-bg-img" src={toCachedCoverUrl(pl.thumbUrl || pl.coverUrl)} alt={pl.title} loading="lazy" decoding="async" />
                     )}
                     {isBakedCover ? (
                       bakedSub ? (
@@ -983,7 +991,7 @@ export function HomePage({
                   onKeyDown={onCardKey(() => onOpenPlaylist(pl))}
                   onClick={() => onOpenPlaylist(pl)}
                 >
-                  {pl.coverUrl && <img className="vk-crop-bg-img" src={pl.coverUrl} alt="" />}
+                  {pl.coverUrl && <img className="vk-crop-bg-img" src={pl.thumbUrl || pl.coverUrl} alt="" loading="lazy" decoding="async" />}
                   <div className="vk-crop-scrim" />
                   <button
                     className={`vk-crop-play ${isPlPlaying ? 'playing' : ''}`}
@@ -1031,7 +1039,7 @@ export function HomePage({
                       onKeyDown={onCardKey(() => onOpenPlaylist(rp.playlist))}
                       onClick={() => onOpenPlaylist(rp.playlist)}
                     >
-                      {rp.coverUrl && <img className="vk-friend-head-bg" src={rp.coverUrl} alt="" />}
+                      {rp.coverUrl && <img className="vk-friend-head-bg" src={rp.playlist.thumbUrl || rp.coverUrl} alt="" loading="lazy" decoding="async" />}
                       <div className="vk-friend-head-inner">
                         <div className="vk-friend-pct">
                           {pct && <b>{pct}</b>}
@@ -1042,7 +1050,7 @@ export function HomePage({
                           <div className="vk-friend-meta">
                             <div className="vk-friend-title">{rp.playlist.title}</div>
                             <div className="vk-friend-owner">
-                              {rp.ownerPhoto && <img src={rp.ownerPhoto} alt="" />}
+                              {rp.ownerPhoto && <img src={rp.ownerPhoto} alt="" loading="lazy" decoding="async" />}
                               <span>{rp.ownerName || 'Пользователь VK'}</span>
                             </div>
                           </div>
@@ -1103,7 +1111,7 @@ export function HomePage({
           >
             <div className="vk-radio-logo-wrap">
               {st.coverUrl ? (
-                <img src={st.coverUrl} alt="" />
+                <img src={st.thumbUrl || st.coverUrl} alt="" loading="lazy" decoding="async" />
               ) : (
                 <IconRadio size={26} />
               )}
@@ -1214,7 +1222,7 @@ export function HomePage({
               >
                 <div className="vk-pl-cover-wrap">
                   {pl.coverUrl ? (
-                    <img className="pl-cover" src={pl.coverUrl} alt="" />
+                    <img className="pl-cover" src={pl.thumbUrl || pl.coverUrl} alt="" loading="lazy" decoding="async" />
                   ) : (
                     <div className="pl-cover tr-cover-empty"><IconMusic size={34} /></div>
                   )}
@@ -1252,7 +1260,7 @@ export function HomePage({
               >
                 <div className="podcast-v-cover">
                   {pl.coverUrl ? (
-                    <img src={pl.coverUrl} alt="" />
+                    <img src={pl.thumbUrl || pl.coverUrl} alt="" loading="lazy" decoding="async" />
                   ) : (
                     <div className="tr-cover-empty"><IconMusic size={32} /></div>
                   )}
@@ -1290,7 +1298,7 @@ export function HomePage({
                 >
                   <div className="vk-pl-cover-wrap">
                     {pl.coverUrl ? (
-                      <img className="pl-cover" src={pl.thumbUrl || pl.coverUrl} alt="" loading="lazy" decoding="async" />
+                      <img className="pl-cover" src={toCachedCoverUrl(pl.thumbUrl || pl.coverUrl)} alt="" loading="lazy" decoding="async" />
                     ) : (
                       <div className="pl-cover tr-cover-empty"><IconMusic size={34} /></div>
                     )}
@@ -1316,7 +1324,14 @@ export function HomePage({
     return null;
   };
 
-  const featuredPlaylist = playlists[0] ?? null;
+  const yearPlaylist = useMemo(
+    () => playlists.find((p) => /(?:мой|итоги)\s*20\d\d/i.test(p.title)) ?? null,
+    [playlists]
+  );
+  const libraryShelfPlaylists = useMemo(
+    () => playlists.filter((p) => p.key !== yearPlaylist?.key).slice(0, 14),
+    [playlists, yearPlaylist]
+  );
 
   return (
     <div className="page home-page" key="page-home">
@@ -1456,7 +1471,7 @@ export function HomePage({
                       onClick={() => onStartSubmix(sm)}
                     >
                       {sm.imageUrl ? (
-                        <img src={sm.imageUrl} alt="" />
+                        <img src={sm.imageUrl} alt="" loading="lazy" decoding="async" />
                       ) : (
                         <span className="style-pill-avatar">{sm.title.slice(0, 1)}</span>
                       )}
@@ -1467,12 +1482,24 @@ export function HomePage({
               </div>
             )}
 
-            {/* 3. 4 Compact Square Quick Cards (matching screenshot #1) */}
-            <section className="vk-sq-row">
+            {/* 3. VK Music Library Quick Shelf Carousel */}
+            <SmartCarousel className="vk-sq-row" step={460}>
               <button className="vk-sq-card" onClick={() => onNavigate('stats')}>
-                <div className="vk-sq-art vk-sq-year">
-                  <span className="vk-sq-year-num">26</span>
-                </div>
+                {yearPlaylist?.coverUrl ? (
+                  <div className="vk-sq-art">
+                    <img
+                      className="vk-sq-cover"
+                      src={toCachedCoverUrl(yearPlaylist.thumbUrl || yearPlaylist.coverUrl)}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  </div>
+                ) : (
+                  <div className="vk-sq-art vk-sq-year">
+                    <span className="vk-sq-year-num">26</span>
+                  </div>
+                )}
                 <div className="vk-sq-title">Итоги 2026</div>
                 <div className="vk-sq-sub">
                   {stats.totalPlays > 0 ? `${stats.totalPlays} прослуш.` : 'Уже здесь'}
@@ -1509,25 +1536,72 @@ export function HomePage({
                 <div className="vk-sq-sub">{history.length > 0 ? `${history.length} треков` : 'История'}</div>
               </div>
 
-              {featuredPlaylist ? (
+              {libraryShelfPlaylists.map((pl) => {
+                const isPlPlaying = playingPlaylistKey === pl.key && isPlaying;
+                return (
+                  <div
+                    key={pl.key}
+                    className={`vk-sq-card ${isPlPlaying ? 'is-playing' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={onCardKey(() => onOpenPlaylist(pl))}
+                    onClick={() => onOpenPlaylist(pl)}
+                  >
+                    <div className="vk-sq-art vk-pl-cover-wrap">
+                      {pl.coverUrl ? (
+                        <img
+                          className="vk-sq-cover"
+                          src={toCachedCoverUrl(pl.thumbUrl || pl.coverUrl)}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                        />
+                      ) : (
+                        <div className="vk-sq-fallback"><IconMusic size={32} /></div>
+                      )}
+                      <PlaylistCoverOverlay
+                        playlist={pl}
+                        isPlaying={isPlPlaying}
+                        isSaved={savedPlaylistKeys?.has(pl.key) ?? Boolean(pl.isFollowing)}
+                        onPlayNow={onPlayPlaylistNow}
+                        onToggleSave={onToggleSavePlaylist}
+                        onShare={onSharePlaylist}
+                      />
+                    </div>
+                    <div className="vk-sq-title">{pl.title}</div>
+                    <div className="vk-sq-sub">{pl.totalCount || 0} треков</div>
+                  </div>
+                );
+              })}
+
+              {customPlaylists.slice(0, 6).map((cp) => (
                 <div
+                  key={`sq-cp-${cp.id}`}
                   className="vk-sq-card"
                   role="button"
                   tabIndex={0}
-                  onKeyDown={onCardKey(() => onOpenPlaylist(featuredPlaylist))}
-                  onClick={() => onOpenPlaylist(featuredPlaylist)}
+                  onKeyDown={onCardKey(() => onOpenCustomPlaylist(cp.id))}
+                  onClick={() => onOpenCustomPlaylist(cp.id)}
                 >
                   <div className="vk-sq-art">
-                    {featuredPlaylist.coverUrl ? (
-                      <img className="vk-sq-cover" src={featuredPlaylist.coverUrl} alt="" />
+                    {cp.tracks[0]?.coverUrl ? (
+                      <img
+                        className="vk-sq-cover"
+                        src={toCachedCoverUrl(cp.tracks[0].thumbUrl || cp.tracks[0].coverUrl)}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                      />
                     ) : (
                       <div className="vk-sq-fallback"><IconMusic size={32} /></div>
                     )}
                   </div>
-                  <div className="vk-sq-title">{featuredPlaylist.title}</div>
-                  <div className="vk-sq-sub">{featuredPlaylist.totalCount || 0} треков</div>
+                  <div className="vk-sq-title">{cp.title}</div>
+                  <div className="vk-sq-sub">{cp.tracks.length} треков</div>
                 </div>
-              ) : (
+              ))}
+
+              {downloads.length > 0 && (
                 <div
                   className="vk-sq-card"
                   role="button"
@@ -1544,7 +1618,7 @@ export function HomePage({
                   <div className="vk-sq-sub">{downloads.length} офлайн</div>
                 </div>
               )}
-            </section>
+            </SmartCarousel>
           </>
         )}
 
@@ -1626,7 +1700,7 @@ export function HomePage({
                       >
                         <div className="vk-pl-cover-wrap">
                           {cp.tracks[0]?.coverUrl ? (
-                            <img className="pl-cover" src={cp.tracks[0].coverUrl} alt="" />
+                            <img className="pl-cover" src={cp.tracks[0].thumbUrl || cp.tracks[0].coverUrl} alt="" loading="lazy" decoding="async" />
                           ) : (
                             <div className="pl-cover tr-cover-empty"><IconMusic size={34} /></div>
                           )}
@@ -1663,7 +1737,7 @@ export function HomePage({
                       >
                         <div className="vk-pl-cover-wrap">
                           {pl.coverUrl ? (
-                            <img className="pl-cover" src={pl.coverUrl} alt="" />
+                            <img className="pl-cover" src={toCachedCoverUrl(pl.thumbUrl || pl.coverUrl)} alt="" loading="lazy" decoding="async" />
                           ) : (
                             <div className="pl-cover tr-cover-empty"><IconMusic size={34} /></div>
                           )}
@@ -1689,4 +1763,4 @@ export function HomePage({
       </div>
     </div>
   );
-}
+});

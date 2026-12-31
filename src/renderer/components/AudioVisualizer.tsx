@@ -90,7 +90,36 @@ export function AudioVisualizer({
     const rawBands = new Float32Array(barCount);
     let freqData = new Uint8Array(256);
     let timeData = new Uint8Array(512);
-    let rafId = 0;
+    let intervalId: number | null = null;
+    let cachedAccent = '';
+    let lastAccentReadAt = -1000;
+    let cachedGrad: CanvasGradient | null = null;
+    let cachedGradKey = '';
+    const frameInterval = isMini ? 66 : 33;
+
+    const getGrad = (accent: string) => {
+      const key = `${mode}:${accent}`;
+      if (cachedGrad && cachedGradKey === key) return cachedGrad;
+      let grad: CanvasGradient;
+      if (mode === 'halo') {
+        grad = ctx.createLinearGradient(0, 0, 0, height);
+        grad.addColorStop(0, accent);
+        grad.addColorStop(0.5, isMini ? accent : '#ffffff');
+        grad.addColorStop(1, accent);
+      } else if (mode === 'mirror') {
+        grad = ctx.createLinearGradient(0, 0, width, 0);
+        grad.addColorStop(0, accent);
+        grad.addColorStop(0.5, isMini ? accent : '#ffffff');
+        grad.addColorStop(1, accent);
+      } else {
+        grad = ctx.createLinearGradient(0, height, 0, 0);
+        grad.addColorStop(0, accent);
+        grad.addColorStop(1, isMini ? accent : '#ffffff');
+      }
+      cachedGrad = grad;
+      cachedGradKey = key;
+      return grad;
+    };
 
     const drawStatic = (accent: string) => {
       ctx.clearRect(0, 0, width, height);
@@ -113,23 +142,35 @@ export function AudioVisualizer({
       ctx.globalAlpha = 1;
     };
 
-    const getAccent = () =>
-      getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#3f8ae0';
+    const getAccent = (now?: number) => {
+      if (!cachedAccent || now === undefined || now - lastAccentReadAt >= 500) {
+        cachedAccent =
+          getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#3f8ae0';
+        lastAccentReadAt = now ?? 0;
+      }
+      return cachedAccent;
+    };
 
     if (!isPlaying && !isPreview) {
       drawStatic(getAccent());
       return;
     }
 
+    const scheduleNext = () => {
+      // Interval-driven for all variants to avoid 240 Hz BeginMainFrame wakeups
+    };
+
     const render = (now: number) => {
+      if (document.hidden) return;
+
       ctx.clearRect(0, 0, width, height);
-      const accent = getAccent();
+      const accent = getAccent(now);
       const analyser = isPlaying ? getAnalyser() : null;
       const useDemo = !analyser && isPreview;
 
       if (!analyser && !useDemo) {
         drawStatic(accent);
-        rafId = requestAnimationFrame(render);
+        scheduleNext();
         return;
       }
 
@@ -174,7 +215,7 @@ export function AudioVisualizer({
         }
         ctx.stroke();
         ctx.shadowBlur = 0;
-        rafId = requestAnimationFrame(render);
+        scheduleNext();
         return;
       }
 
@@ -211,10 +252,7 @@ export function AudioVisualizer({
       }
 
       if (mode === 'halo') {
-        const grad = ctx.createLinearGradient(0, 0, 0, height);
-        grad.addColorStop(0, accent);
-        grad.addColorStop(0.5, isMini ? accent : '#ffffff');
-        grad.addColorStop(1, accent);
+        const grad = getGrad(accent);
         ctx.fillStyle = grad;
         for (let i = 0; i < barCount; i++) {
           const ratio = Math.max(0.08, Math.min(1, smoothed[i]));
@@ -227,15 +265,12 @@ export function AudioVisualizer({
           ctx.fill();
         }
         ctx.globalAlpha = 1;
-        rafId = requestAnimationFrame(render);
+        scheduleNext();
         return;
       }
 
       if (mode === 'mirror') {
-        const grad = ctx.createLinearGradient(0, 0, width, 0);
-        grad.addColorStop(0, accent);
-        grad.addColorStop(0.5, isMini ? accent : '#ffffff');
-        grad.addColorStop(1, accent);
+        const grad = getGrad(accent);
         ctx.fillStyle = grad;
         const half = Math.ceil(barCount / 2);
         const centerX = width / 2;
@@ -267,14 +302,12 @@ export function AudioVisualizer({
           }
         }
         ctx.globalAlpha = 1;
-        rafId = requestAnimationFrame(render);
+        scheduleNext();
         return;
       }
 
       // Default: 'bars' (logarithmic spectrum with falling peak caps)
-      const grad = ctx.createLinearGradient(0, height, 0, 0);
-      grad.addColorStop(0, accent);
-      grad.addColorStop(1, isMini ? accent : '#ffffff');
+      const grad = getGrad(accent);
       ctx.fillStyle = grad;
 
       const peaks = peaksRef.current;
@@ -301,11 +334,40 @@ export function AudioVisualizer({
       }
       ctx.globalAlpha = 1;
 
-      rafId = requestAnimationFrame(render);
+      scheduleNext();
     };
 
-    rafId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafId);
+    const stopLoop = () => {
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+        intervalId = null;
+      }
+    };
+
+    const startLoop = () => {
+      if (document.hidden) return;
+      if (intervalId === null) {
+        render(performance.now());
+        intervalId = window.setInterval(() => {
+          if (!document.hidden) render(performance.now());
+        }, frameInterval);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopLoop();
+      } else {
+        startLoop();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    startLoop();
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      stopLoop();
+    };
   }, [getAnalyser, isPlaying, enabled, variant, mode]);
 
   if (!enabled) return null;

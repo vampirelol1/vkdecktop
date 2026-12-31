@@ -33,6 +33,7 @@ struct ProxyState {
     token: String,
     base_url: String,
     client: reqwest::Client,
+    cover_cache_dir: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -40,11 +41,84 @@ pub struct MediaProxy {
     base_url: String,
 }
 
+fn cover_cache_key(url: &str) -> String {
+    let mut h1: u64 = 0xcbf29ce484222325;
+    let mut h2: u64 = 0x84222325cbf29ce4;
+    for &b in url.as_bytes() {
+        h1 ^= u64::from(b);
+        h1 = h1.wrapping_mul(0x100000001b3);
+        h2 ^= u64::from(b).wrapping_add(0x9e);
+        h2 = h2.wrapping_mul(0x100000001b3).rotate_left(7);
+    }
+    format!("{h1:016x}{h2:016x}")
+}
+
+fn detect_image_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        "image/png"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.len() >= 12 && &bytes[4..12] == b"ftypavif" {
+        "image/avif"
+    } else {
+        "image/jpeg"
+    }
+}
+
+async fn prune_cover_cache(dir: PathBuf, max_bytes: u64, target_bytes: u64) {
+    let Ok(mut rd) = tokio::fs::read_dir(&dir).await else {
+        return;
+    };
+    let mut entries: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut total: u64 = 0;
+    while let Ok(Some(entry)) = rd.next_entry().await {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("tmp") {
+            let _ = tokio::fs::remove_file(&path).await;
+            continue;
+        }
+        let Ok(meta) = entry.metadata().await else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let len = meta.len();
+        let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        total = total.saturating_add(len);
+        entries.push((path, len, mtime));
+    }
+    if total <= max_bytes && entries.len() <= 3000 {
+        return;
+    }
+    entries.sort_by_key(|(_, _, mtime)| *mtime);
+    for (path, len, _) in entries {
+        if total <= target_bytes {
+            break;
+        }
+        if tokio::fs::remove_file(&path).await.is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
+}
+
 impl MediaProxy {
-    pub async fn start() -> Result<Self, String> {
+    pub async fn start(cover_cache_dir: Option<PathBuf>) -> Result<Self, String> {
         let mut token_bytes = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut token_bytes);
         let token = hex::encode(token_bytes);
+
+        if let Some(ref dir) = cover_cache_dir {
+            let _ = std::fs::create_dir_all(dir);
+            let dir_clone = dir.clone();
+            tokio::spawn(async move {
+                prune_cover_cache(dir_clone, 80 * 1024 * 1024, 60 * 1024 * 1024).await;
+            });
+        }
 
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -64,6 +138,7 @@ impl MediaProxy {
             token: token.clone(),
             base_url: base_url.clone(),
             client,
+            cover_cache_dir,
         });
 
         let app = Router::new()
@@ -406,7 +481,7 @@ pub fn rewrite_m3u8_manifest(manifest: &str, upstream_url: &str, proxy_base: &st
 
 async fn handle_proxy(
     State(state): State<Arc<ProxyState>>,
-    AxumPath((tok, _name)): AxumPath<(String, String)>,
+    AxumPath((tok, name)): AxumPath<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
     req_headers: HeaderMap,
 ) -> Response {
@@ -427,6 +502,44 @@ async fn handle_proxy(
     };
     if !is_public_upstream_host(&parsed) {
         return cors_error(StatusCode::FORBIDDEN, "Host not allowed");
+    }
+
+    let is_cover_req = name == "cover.bin" && req_headers.get(header::RANGE).is_none();
+    let cover_cache_path = if is_cover_req {
+        state
+            .cover_cache_dir
+            .as_ref()
+            .map(|dir| dir.join(format!("{}.img", cover_cache_key(target))))
+    } else {
+        None
+    };
+
+    if let Some(ref cache_path) = cover_cache_path {
+        if let Ok(bytes) = tokio::fs::read(cache_path).await {
+            if !bytes.is_empty() {
+                let mut resp_headers = HeaderMap::new();
+                resp_headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static(detect_image_mime(&bytes)),
+                );
+                if let Ok(len_val) = HeaderValue::from_str(&bytes.len().to_string()) {
+                    resp_headers.insert(header::CONTENT_LENGTH, len_val);
+                }
+                resp_headers.insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("public, max-age=31536000, immutable"),
+                );
+                resp_headers.insert(
+                    header::HeaderName::from_static("x-vexa-cache"),
+                    HeaderValue::from_static("HIT"),
+                );
+                add_cors_headers(&mut resp_headers);
+                let mut resp = Response::new(Body::from(bytes));
+                *resp.status_mut() = StatusCode::OK;
+                *resp.headers_mut() = resp_headers;
+                return resp;
+            }
+        }
     }
 
     let host_lc = host.to_lowercase();
@@ -494,6 +607,58 @@ async fn handle_proxy(
         return resp;
     }
 
+    if is_cover_req && status.is_success() {
+        let upstream_ct = upstream.headers().get(header::CONTENT_TYPE).cloned();
+        let bytes = match upstream.bytes().await {
+            Ok(b) => b,
+            Err(e) => return cors_error(StatusCode::BAD_GATEWAY, &format!("Image read error: {e}")),
+        };
+        if let Some(cache_path) = cover_cache_path {
+            if !bytes.is_empty() && bytes.len() <= 5 * 1024 * 1024 {
+                let to_write = bytes.clone();
+                tokio::spawn(async move {
+                    let mut nonce = [0u8; 6];
+                    rand::thread_rng().fill_bytes(&mut nonce);
+                    let tmp_path = cache_path
+                        .with_file_name(format!(
+                            "{}.{}.tmp",
+                            cache_path
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("cover"),
+                            hex::encode(nonce)
+                        ));
+                    if tokio::fs::write(&tmp_path, &to_write).await.is_ok()
+                        && tokio::fs::rename(&tmp_path, &cache_path).await.is_err()
+                    {
+                        let _ = tokio::fs::remove_file(&tmp_path).await;
+                    }
+                });
+            }
+        }
+        let mut resp_headers = HeaderMap::new();
+        let ct = upstream_ct
+            .filter(|v| v.to_str().map(|s| s.starts_with("image/")).unwrap_or(false))
+            .unwrap_or_else(|| HeaderValue::from_static(detect_image_mime(&bytes)));
+        resp_headers.insert(header::CONTENT_TYPE, ct);
+        if let Ok(len_val) = HeaderValue::from_str(&bytes.len().to_string()) {
+            resp_headers.insert(header::CONTENT_LENGTH, len_val);
+        }
+        resp_headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+        resp_headers.insert(
+            header::HeaderName::from_static("x-vexa-cache"),
+            HeaderValue::from_static("MISS"),
+        );
+        add_cors_headers(&mut resp_headers);
+        let mut resp = Response::new(Body::from(bytes));
+        *resp.status_mut() = StatusCode::OK;
+        *resp.headers_mut() = resp_headers;
+        return resp;
+    }
+
     let mut resp_headers = HeaderMap::new();
     for key in [
         header::CONTENT_TYPE,
@@ -538,6 +703,22 @@ sub/list.m3u8\n";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_cache_helpers_work() {
+        let k1 = cover_cache_key("https://example.com/a.jpg");
+        let k2 = cover_cache_key("https://example.com/a.jpg");
+        let k3 = cover_cache_key("https://example.com/b.jpg");
+        assert_eq!(k1, k2);
+        assert_ne!(k1, k3);
+        assert_eq!(k1.len(), 32);
+        assert_eq!(detect_image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), "image/jpeg");
+        assert_eq!(
+            detect_image_mime(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+            "image/png"
+        );
+        assert_eq!(detect_image_mime(b"RIFF\x00\x00\x00\x00WEBP"), "image/webp");
+    }
 
     #[test]
     fn proxy_manifest_rewriter_works() {

@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react';
 import type { FocusLayout, LyricsAlign, LyricsSize, RepeatMode, VisualizerMode, VkLyricsResult, VkTrack } from '../../shared/types';
 import { findActiveLyricIndex, isInstrumentalGap } from '../utils/lyricsHelper';
+import { usePlaybackTime, type TimeSubscribeFn } from '../player/useAudioEngine';
 import { ArtistLinks } from './ArtistLinks';
 import { AudioVisualizer } from './AudioVisualizer';
 import { CinemaMode } from './CinemaMode';
+import { SmoothCover } from './SmoothCover';
+import { toCachedCoverUrl } from '../utils/coverCache';
 import {
   IconClose,
   IconCopy,
@@ -27,7 +30,8 @@ interface Props {
   open: boolean;
   track: VkTrack | null;
   isPlaying: boolean;
-  currentTime: number;
+  subscribeTime: TimeSubscribeFn;
+  getPlaybackTime: () => { currentTime: number; duration: number };
   duration: number;
   shuffle: boolean;
   repeat: RepeatMode;
@@ -84,7 +88,8 @@ export function FocusNowPlaying({
   open,
   track,
   isPlaying,
-  currentTime,
+  subscribeTime,
+  getPlaybackTime,
   duration,
   shuffle,
   repeat,
@@ -138,6 +143,7 @@ export function FocusNowPlaying({
   const [translating, setTranslating] = useState(false);
   const [mounted, setMounted] = useState(open);
   const [closing, setClosing] = useState(false);
+  const currentTime = usePlaybackTime(subscribeTime, getPlaybackTime, open, 100);
   const lastTrackRef = useRef<VkTrack | null>(track);
   if (track) lastTrackRef.current = track;
   const activeTrack = track ?? lastTrackRef.current;
@@ -368,14 +374,14 @@ export function FocusNowPlaying({
 
   return (
     <div className={`focus-overlay ${closing ? 'focus-closing' : ''}`}>
-      <div className="focus-mesh" style={meshStyle} aria-hidden="true">
+      <div className={`focus-mesh ${isPlaying ? 'playing' : ''}`} style={meshStyle} aria-hidden="true">
         <span className="focus-orb o1" />
         <span className="focus-orb o2" />
         <span className="focus-orb o3" />
         <span className="focus-orb o4" />
       </div>
       {activeTrack.coverUrl && (
-        <div className="focus-bg" style={{ backgroundImage: `url("${activeTrack.coverUrl}")` }} />
+        <div className="focus-bg" style={{ backgroundImage: `url("${toCachedCoverUrl(activeTrack.thumbUrl || activeTrack.coverUrl)}")` }} />
       )}
       <div className="focus-shade" />
 
@@ -408,19 +414,21 @@ export function FocusNowPlaying({
               <div className="vinyl-grooves" />
               <div className="vinyl-label">
                 {activeTrack.coverUrl ? (
-                  <img src={activeTrack.coverUrl} alt="" />
+                  <img src={toCachedCoverUrl(activeTrack.thumbUrl || activeTrack.coverUrl)} alt="" decoding="async" />
                 ) : (
                   <div className="vinyl-label-dot" />
                 )}
               </div>
               <div className="vinyl-hole" />
             </div>
-            <div className={`focus-cover-wrap ${isPlaying ? 'playing' : ''}`} key={activeTrack.key}>
-              {activeTrack.coverUrl ? (
-                <img className="focus-cover track-swap-fade" src={activeTrack.coverUrl} alt="" />
-              ) : (
-                <div className="focus-cover focus-cover-empty track-swap-fade"><IconMusic size={64} /></div>
-              )}
+            <div className={`focus-cover-wrap ${isPlaying ? 'playing' : ''}`}>
+              <SmoothCover
+                src={activeTrack.coverUrl}
+                placeholderSrc={activeTrack.thumbUrl}
+                className="focus-cover"
+                keepPrevious
+                fallback={<div className="focus-cover focus-cover-empty"><IconMusic size={64} /></div>}
+              />
             </div>
           </div>
 
@@ -666,7 +674,7 @@ export function FocusNowPlaying({
                     onClick={() => onPlayFromQueue(queue, i)}
                   >
                     {t.coverUrl ? (
-                      <img className="queue-cover" src={t.coverUrl} alt="" />
+                      <img className="queue-cover" src={toCachedCoverUrl(t.thumbUrl || t.coverUrl)} alt="" loading="lazy" decoding="async" />
                     ) : (
                       <div className="queue-cover tr-cover-empty"><IconMusic size={14} /></div>
                     )}

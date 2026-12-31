@@ -342,7 +342,12 @@ export function ArtistPage({
     onPauseAudioForVideo?.();
 
     if (videoModal.isHls && Hls.isSupported()) {
-      const hls = new Hls({ enableWorker: true });
+      const hls = new Hls({
+        enableWorker: true,
+        backBufferLength: 4,
+        maxBufferLength: 10,
+        maxBufferSize: 10 * 1000 * 1000,
+      });
       videoHlsRef.current = hls;
       hls.loadSource(videoModal.videoUrl);
       hls.attachMedia(el);
@@ -788,7 +793,7 @@ export function ArtistPage({
                   onClick={() => void handleOpenBanner(banner)}
                 >
                   {banner.imageUrl && (
-                    <img className="vk-artist-banner-bg" src={banner.imageUrl} alt="" />
+                    <img className="vk-artist-banner-bg" src={banner.imageUrl} alt="" loading="lazy" decoding="async" />
                   )}
                   <div className="vk-artist-banner-shade" />
                   <div className="vk-artist-banner-copy">
@@ -1054,7 +1059,7 @@ export function ArtistPage({
                         onClick={() => void window.vkDesktop.openExternalUrl(link.url)}
                       >
                         {link.photoUrl ? (
-                          <img className="artist-official-avatar" src={link.photoUrl} alt="" />
+                          <img className="artist-official-avatar" src={link.photoUrl} alt="" loading="lazy" decoding="async" />
                         ) : (
                           <div className="artist-official-avatar fallback">
                             <IconUser size={22} />
@@ -1095,6 +1100,7 @@ export function ArtistPage({
                                 src={clip.thumbnailUrl}
                                 alt={clip.title}
                                 loading="lazy"
+                                decoding="async"
                               />
                             ) : (
                               <div className="artist-video-thumb fallback" />

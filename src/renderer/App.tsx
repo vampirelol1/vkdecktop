@@ -97,8 +97,10 @@ import { LoginScreen } from './components/LoginScreen';
 import { MiniPlayer } from './components/MiniPlayer';
 import { NowPlayingDrawer, type DrawerTab } from './components/NowPlayingDrawer';
 import { OverrideModal } from './components/OverrideModal';
+import { PlayerSeekRow } from './components/PlayerSeekRow';
 import { PlaylistCoverOverlay } from './components/PlaylistCoverOverlay';
 import { RecommendationsSettingsPage } from './components/RecommendationsSettingsPage';
+import { SmoothCover } from './components/SmoothCover';
 import { SnippetModal } from './components/SnippetModal';
 import { EMPTY_STATS, StatsPage, type ListeningStats, type PlayLogEntry } from './components/StatsPage';
 import { TrackContextMenu, type ContextMenuState } from './components/TrackContextMenu';
@@ -108,6 +110,7 @@ import { TooltipLayer } from './components/TooltipLayer';
 import { WaveSettingsModal, describeMixSettings } from './components/WaveSettingsModal';
 import { useAudioEngine } from './player/useAudioEngine';
 import { extractCoverAccent, extractCoverPalette } from './utils/coverColor';
+import { prefetchQueueCovers, preloadCover } from './utils/coverCache';
 import { buildLibraryIndex, findLibraryMatch, isTrackInLibrary } from './utils/libraryMatch';
 import { getAlternateLayoutQuery } from './utils/layoutFix';
 import {
@@ -144,6 +147,35 @@ const STATS_KEY = 'vkx_stats';
 const CUSTOM_PLAYLISTS_KEY = 'vkx_custom_playlists';
 const DISLIKED_KEY = 'vexa_disliked_tracks';
 const DISLIKED_META_KEY = 'vexa_disliked_meta';
+const MY_TRACKS_CACHE_KEY = 'vexa_my_tracks_cache_v1';
+
+function readCachedMyTracks(ownerId?: number | null): VkTrack[] {
+  try {
+    const raw = localStorage.getItem(MY_TRACKS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { ownerId?: number | null; tracks?: unknown };
+    if (!Array.isArray(parsed.tracks) || parsed.tracks.length === 0) return [];
+    if (ownerId && parsed.ownerId && parsed.ownerId !== ownerId) return [];
+    return parsed.tracks as VkTrack[];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedMyTracks(ownerId: number | null | undefined, tracks: VkTrack[]): void {
+  if (!ownerId || tracks.length === 0) return;
+  if (tracks.length > 3500) return;
+  try {
+    // Strip transient stream URLs so the cache stays compact and fast to parse
+    const compact = tracks.map(({ url: _u, ...rest }) => {
+      void _u;
+      return rest;
+    });
+    localStorage.setItem(MY_TRACKS_CACHE_KEY, JSON.stringify({ ownerId, tracks: compact }));
+  } catch {
+    // Ignore quota errors
+  }
+}
 
 type DislikedMetaMap = Record<string, { title: string; artist: string }>;
 type SearchTab = 'all' | 'tracks' | 'lyrics' | 'artists' | 'collections';
@@ -419,13 +451,9 @@ export function App() {
   const searchReqIdRef = useRef(0);
   const submittedSearchQueryRef = useRef('');
   const authEpochRef = useRef(0);
-  const seekDragCleanupRef = useRef<(() => void) | null>(null);
   const eqTimerRef = useRef<number | null>(null);
   const sidebarTimerRef = useRef<number | null>(null);
   const crossfadeTimerRef = useRef<number | null>(null);
-  const [prevCoverUrl, setPrevCoverUrl] = useState<string | null>(null);
-  const activeCoverRef = useRef<string>('');
-  const prevCoverTimerRef = useRef<number | null>(null);
   const [downloadingKeys, setDownloadingKeys] = useState<Set<string>>(() => new Set());
   const [infoTrack, setInfoTrack] = useState<VkTrack | null>(null);
   const [downloadsFilter, setDownloadsFilter] = useState('');
@@ -435,6 +463,11 @@ export function App() {
 
   // Library state
   const [myTracks, setMyTracks] = useState<VkTrack[]>([]);
+  const myTracksRef = useRef<VkTrack[]>(myTracks);
+  const authUserIdRef = useRef<number | null>(auth.user?.id ?? null);
+  const warmedTopCoversRef = useRef<string>('');
+  useEffect(() => { myTracksRef.current = myTracks; }, [myTracks]);
+  useEffect(() => { authUserIdRef.current = auth.user?.id ?? null; }, [auth.user?.id]);
   const [myOffset, setMyOffset] = useState(0);
   const [myHasMore, setMyHasMore] = useState(false);
   const [myLoading, setMyLoading] = useState(false);
@@ -484,13 +517,10 @@ export function App() {
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [scrubRatio, setScrubRatio] = useState<number | null>(null);
-  const [seekHover, setSeekHover] = useState<{ ratio: number; x: number } | null>(null);
 
   const toastIdRef = useRef(1);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const sleepWrapRef = useRef<HTMLDivElement | null>(null);
-  const seekBarRef = useRef<HTMLDivElement | null>(null);
   const volTimerRef = useRef<number | null>(null);
 
   // FckCensor state
@@ -707,7 +737,8 @@ export function App() {
     settings?.crossfadeSec ?? 0,
     handleAutoWave,
     Boolean(activeMixSession) || settings?.autoplaySimilar !== false,
-    Boolean(settings?.normalizeVolume)
+    Boolean(settings?.normalizeVolume),
+    focusOpen || drawerTab === 'lyrics'
   );
 
   useEffect(() => {
@@ -794,8 +825,6 @@ export function App() {
       if (volTipTimerRef.current !== null) window.clearTimeout(volTipTimerRef.current);
       if (eqTimerRef.current !== null) window.clearTimeout(eqTimerRef.current);
       if (crossfadeTimerRef.current !== null) window.clearTimeout(crossfadeTimerRef.current);
-      if (prevCoverTimerRef.current !== null) window.clearTimeout(prevCoverTimerRef.current);
-      seekDragCleanupRef.current?.();
       offSettings();
       offAuth();
       offMax();
@@ -889,28 +918,38 @@ export function App() {
     themes,
   ]);
 
-  // Extract vibrant accent color + 4-color gradient mesh palette from current track cover
-  // Keep previous accent until new one resolves so --accent morphs smoothly without flashing blue!
+  // Extract vibrant accent color from lightweight thumbnail (avoid full-res cover download per skip)
   useEffect(() => {
-    const cover = engine.state.currentTrack?.coverUrl || '';
-    if (!cover) {
+    const thumbOrCover = engine.state.currentTrack?.thumbUrl || engine.state.currentTrack?.coverUrl || '';
+    if (!thumbOrCover) {
       setDynamicAccentHex(null);
-      setCoverPalette(null);
+      return;
+    }
+    if (!settings || settings.dynamicAccent === false) {
+      setDynamicAccentHex(null);
       return;
     }
     let cancelled = false;
-    void extractCoverPalette(cover).then((pal) => {
-      if (!cancelled && pal) setCoverPalette(pal);
-    });
-    if (!settings || settings.dynamicAccent === false) {
-      setDynamicAccentHex(null);
-      return () => { cancelled = true; };
-    }
-    void extractCoverAccent(cover).then((hex) => {
+    void extractCoverAccent(thumbOrCover).then((hex) => {
       if (!cancelled && hex) setDynamicAccentHex(hex);
     });
     return () => { cancelled = true; };
-  }, [engine.state.currentTrack?.coverUrl, settings?.dynamicAccent]);
+  }, [engine.state.currentTrack?.thumbUrl, engine.state.currentTrack?.coverUrl, settings?.dynamicAccent]);
+
+  // Extract 4-color gradient mesh palette only when fullscreen player is open
+  useEffect(() => {
+    const thumbOrCover = engine.state.currentTrack?.thumbUrl || engine.state.currentTrack?.coverUrl || '';
+    if (!thumbOrCover) {
+      setCoverPalette(null);
+      return;
+    }
+    if (!focusOpen) return;
+    let cancelled = false;
+    void extractCoverPalette(thumbOrCover).then((pal) => {
+      if (!cancelled && pal) setCoverPalette(pal);
+    });
+    return () => { cancelled = true; };
+  }, [focusOpen, engine.state.currentTrack?.thumbUrl, engine.state.currentTrack?.coverUrl]);
 
   // Close live search popup automatically when switching pages
   useEffect(() => {
@@ -990,21 +1029,10 @@ export function App() {
     return () => document.removeEventListener('mousedown', onDown);
   }, [liveSearchOpen]);
 
-  // Track previous cover briefly for smooth PlayerBar thumbnail crossfade
+  // Prefetch next 2 and previous 1 track covers in the background for instant 0ms swaps
   useEffect(() => {
-    const nextCover = engine.state.currentTrack?.coverUrl || '';
-    const oldCover = activeCoverRef.current;
-    if (nextCover === oldCover) return;
-    if (oldCover) {
-      setPrevCoverUrl(oldCover);
-      if (prevCoverTimerRef.current !== null) window.clearTimeout(prevCoverTimerRef.current);
-      prevCoverTimerRef.current = window.setTimeout(() => {
-        prevCoverTimerRef.current = null;
-        setPrevCoverUrl(null);
-      }, 650);
-    }
-    activeCoverRef.current = nextCover;
-  }, [engine.state.currentTrack?.coverUrl]);
+    prefetchQueueCovers(engine.state.queue, engine.state.currentIndex, focusOpen);
+  }, [engine.state.queue, engine.state.currentIndex, focusOpen]);
 
   // Single shared lyrics fetch for Drawer, Focus Mode & Mini-Player (custom LRC takes priority)
   const loadLyricsForTrack = useCallback((track: VkTrack | null) => {
@@ -1185,36 +1213,72 @@ export function App() {
   const loadMyTracks = useCallback(async (append = false) => {
     if (append && myLoading) return;
     const epoch = authEpochRef.current;
-    setMyLoading(true);
+    const hadCached = !append && myTracksRef.current.length > 0;
+    if (!hadCached) setMyLoading(true);
     setMyError(null);
     const offset = append ? myOffset : 0;
     const res = await window.vkDesktop.getMyTracks(offset);
     if (authEpochRef.current !== epoch) return;
-    setMyTracks((prev) => (append ? dedupeTracks(prev, res.tracks) : res.tracks));
-    setMyOffset(res.nextOffset);
-    setMyHasMore(res.hasMore);
-    if (res.error) setMyError(res.error);
-    setMyLoading(false);
 
-    // Automatically fetch remaining library pages in the background so heart/checkmark state is accurate everywhere
-    if (!append && res.hasMore && !res.error) {
-      let nextOff = res.nextOffset;
-      let more: boolean = res.hasMore;
-      let pages = 1;
-      while (more && pages < 8 && authEpochRef.current === epoch) {
-        await new Promise((r) => window.setTimeout(r, 150));
-        if (authEpochRef.current !== epoch) return;
-        const pageRes = await window.vkDesktop.getMyTracks(nextOff);
-        if (authEpochRef.current !== epoch) return;
-        if (pageRes.tracks.length === 0) break;
-        setMyTracks((prev) => dedupeTracks(prev, pageRes.tracks));
-        nextOff = pageRes.nextOffset;
-        more = pageRes.hasMore && !pageRes.error;
+    if (append) {
+      setMyTracks((prev) => {
+        const next = dedupeTracks(prev, res.tracks);
+        writeCachedMyTracks(authUserIdRef.current, next);
+        return next;
+      });
+      setMyOffset(res.nextOffset);
+      setMyHasMore(res.hasMore);
+      if (res.error) setMyError(res.error);
+      setMyLoading(false);
+      return;
+    }
+
+    if (res.error) {
+      setMyError(res.error);
+      if (!hadCached) setMyTracks(res.tracks);
+      setMyLoading(false);
+      return;
+    }
+
+    let collected: VkTrack[] = res.tracks;
+    if (!hadCached) {
+      setMyTracks(collected);
+      setMyOffset(res.nextOffset);
+      setMyHasMore(res.hasMore);
+      setMyLoading(false);
+    }
+
+    // Automatically fetch remaining library pages in the background;
+    // when cache exists, swap in ONCE atomically so counts never jump 500 -> 1000 -> total.
+    let nextOff = res.nextOffset;
+    let more: boolean = res.hasMore && !res.error;
+    let pages = 1;
+    while (more && pages < 8 && authEpochRef.current === epoch) {
+      await new Promise((r) => window.setTimeout(r, 60));
+      if (authEpochRef.current !== epoch) return;
+      const pageRes = await window.vkDesktop.getMyTracks(nextOff);
+      if (authEpochRef.current !== epoch) return;
+      if (pageRes.tracks.length === 0) break;
+      collected = dedupeTracks(collected, pageRes.tracks);
+      nextOff = pageRes.nextOffset;
+      more = pageRes.hasMore && !pageRes.error;
+      if (!hadCached) {
+        setMyTracks(collected);
         setMyOffset(nextOff);
         setMyHasMore(more);
-        pages += 1;
       }
+      pages += 1;
     }
+
+    if (authEpochRef.current !== epoch) return;
+    if (collected.length > 0) {
+      myTracksRef.current = collected;
+      setMyTracks(collected);
+      writeCachedMyTracks(authUserIdRef.current, collected);
+    }
+    setMyOffset(nextOff);
+    setMyHasMore(more);
+    setMyLoading(false);
   }, [myOffset, myLoading]);
 
   const loadPlaylists = useCallback(async () => {
@@ -1259,6 +1323,7 @@ export function App() {
     authEpochRef.current += 1;
     if (!auth.authenticated) {
       setMyTracks([]);
+      myTracksRef.current = [];
       setMyOffset(0);
       setMyHasMore(false);
       setMyLoading(false);
@@ -1302,6 +1367,11 @@ export function App() {
       setMixCategories([]);
       return;
     }
+    const cachedMy = readCachedMyTracks(auth.user?.id);
+    if (cachedMy.length > 0) {
+      myTracksRef.current = cachedMy;
+      setMyTracks(cachedMy);
+    }
     void loadMyTracks(false);
     void loadPlaylists();
     void loadRecoms(false);
@@ -1312,6 +1382,31 @@ export function App() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.authenticated]);
+
+  // Gentle idle pre-warm of top 12 unique thumbnails for «Мои треки» and «Недавнее»
+  useEffect(() => {
+    if (myTracks.length === 0 && history.length === 0) return;
+    const key = `${myTracks[0]?.key || ''}:${history[0]?.key || ''}`;
+    if (warmedTopCoversRef.current === key) return;
+    const timer = window.setTimeout(() => {
+      warmedTopCoversRef.current = key;
+      const seen = new Set<string>();
+      const warm = (list: VkTrack[]) => {
+        let count = 0;
+        for (const t of list) {
+          if (count >= 12) break;
+          const u = t.thumbUrl || t.coverUrl;
+          if (!u || seen.has(u)) continue;
+          seen.add(u);
+          count += 1;
+          void preloadCover(u);
+        }
+      };
+      warm(myTracks);
+      warm(history);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [myTracks, history]);
 
   const libraryIndex = useMemo(() => buildLibraryIndex(myTracks), [myTracks]);
   const myTrackKeys = libraryIndex.keys;
@@ -1405,12 +1500,6 @@ export function App() {
     }
     return { totalSec, replaced };
   }, [myTracks]);
-
-  const activeMiniLyric = useMemo(() => {
-    if (!lyrics || lyrics.timestamps.length < 2) return '';
-    const idx = findActiveLyricIndex(lyrics.timestamps, engine.state.currentTime * 1000, lyricOffsetMs);
-    return idx >= 0 ? lyrics.timestamps[idx].line : '';
-  }, [lyrics, engine.state.currentTime, lyricOffsetMs]);
 
   const handleCopyLyrics = useCallback(() => {
     const text =
@@ -2420,9 +2509,11 @@ export function App() {
       const target = matched ?? track;
       const res = await window.vkDesktop.deleteTrack(target);
       if (res.ok) {
-        setMyTracks((prev) =>
-          prev.filter((t) => t.key !== track.key && t.key !== target.key)
-        );
+        setMyTracks((prev) => {
+          const next = prev.filter((t) => t.key !== track.key && t.key !== target.key);
+          writeCachedMyTracks(authUserIdRef.current, next);
+          return next;
+        });
         pushToast('Трек удалён из библиотеки', 'info');
       } else {
         pushToast(res.error || 'Не удалось удалить трек', 'err');
@@ -2440,11 +2531,12 @@ export function App() {
           key: nextKey,
           isInLibrary: true,
         };
-        setMyTracks((prev) =>
-          prev.some((t) => t.key === addedTrack.key || t.key === track.key)
-            ? prev
-            : [addedTrack, ...prev]
-        );
+        setMyTracks((prev) => {
+          if (prev.some((t) => t.key === addedTrack.key || t.key === track.key)) return prev;
+          const next = [addedTrack, ...prev];
+          writeCachedMyTracks(authUserIdRef.current, next);
+          return next;
+        });
         pushToast('Добавлено в «Мою музыку»', 'ok');
       } else {
         pushToast(res.error || 'Не удалось добавить трек', 'err');
@@ -2521,67 +2613,6 @@ export function App() {
     });
   };
 
-  const ratioFromSeekClientX = (clientX: number): number => {
-    const el = seekBarRef.current;
-    if (!el) return 0;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0) return 0;
-    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-  };
-
-  const handleSeekPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (engine.state.duration <= 0) return;
-    e.preventDefault();
-    seekDragCleanupRef.current?.();
-    const initialRatio = ratioFromSeekClientX(e.clientX);
-    setScrubRatio(initialRatio);
-
-    const onMove = (ev: globalThis.PointerEvent) => {
-      setScrubRatio(ratioFromSeekClientX(ev.clientX));
-    };
-    const cleanup = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onCancel);
-      seekDragCleanupRef.current = null;
-    };
-    const onUp = (ev: globalThis.PointerEvent) => {
-      const finalRatio = ratioFromSeekClientX(ev.clientX);
-      const rect = seekBarRef.current?.getBoundingClientRect();
-      const inside =
-        Boolean(rect) &&
-        ev.clientX >= rect!.left &&
-        ev.clientX <= rect!.right &&
-        ev.clientY >= rect!.top &&
-        ev.clientY <= rect!.bottom;
-      if (inside && rect) {
-        setSeekHover({ ratio: finalRatio, x: finalRatio * rect.width });
-      } else {
-        setSeekHover(null);
-      }
-      setScrubRatio(null);
-      engine.seek(finalRatio);
-      cleanup();
-    };
-    const onCancel = () => {
-      setScrubRatio(null);
-      setSeekHover(null);
-      cleanup();
-    };
-    seekDragCleanupRef.current = cleanup;
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onCancel);
-  };
-
-  const handleSeekMouseMove = (e: MouseEvent<HTMLDivElement>) => {
-    if (engine.state.duration <= 0 || !seekBarRef.current) return;
-    const rect = seekBarRef.current.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    setSeekHover({ ratio, x: e.clientX - rect.left });
-  };
-
   const savedPlaylistKeys = useMemo(() => new Set(playlists.map((p) => p.key)), [playlists]);
 
   const handleToggleSavePlaylist = useCallback(
@@ -2616,12 +2647,6 @@ export function App() {
   );
 
   const collapsed = Boolean(settings?.sidebarCollapsed);
-  const progress =
-    scrubRatio !== null
-      ? scrubRatio
-      : engine.state.duration > 0
-      ? Math.max(0, Math.min(1, engine.state.currentTime / engine.state.duration))
-      : 0;
   const fckOn = Boolean(fck?.installed && fck.settings.enabled);
   const isMusicPage =
     page === 'home' ||
@@ -2654,9 +2679,11 @@ export function App() {
         track={engine.state.currentTrack}
         isPlaying={engine.state.isPlaying}
         isLoading={engine.state.isLoading}
-        currentTime={engine.state.currentTime}
+        subscribeTime={engine.subscribeTime}
+        getPlaybackTime={engine.getPlaybackTime}
         duration={engine.state.duration}
-        activeLyric={activeMiniLyric}
+        lyrics={lyrics}
+        lyricOffsetMs={lyricOffsetMs}
         visualizerEnabled={visualizerEnabled}
         visualizerMode={visualizerMode}
         isInLibrary={Boolean(engine.state.currentTrack && checkInLibrary(engine.state.currentTrack))}
@@ -3096,7 +3123,13 @@ export function App() {
                 {!collapsed && (
                   <div className="profile-meta">
                     <div className="profile-name">{auth.user.name}</div>
-                    <button className="link-btn" onClick={() => void window.vkDesktop.logout()}>
+                    <button
+                      className="link-btn"
+                      onClick={() => {
+                        try { localStorage.removeItem(MY_TRACKS_CACHE_KEY); } catch { /* ignore */ }
+                        void window.vkDesktop.logout();
+                      }}
+                    >
                       <IconLogOut size={11} /> Выйти
                     </button>
                   </div>
@@ -5129,7 +5162,8 @@ export function App() {
         <NowPlayingDrawer
           openTab={drawerTab}
           currentTrack={engine.state.currentTrack}
-          currentTime={engine.state.currentTime}
+          subscribeTime={engine.subscribeTime}
+          getPlaybackTime={engine.getPlaybackTime}
           duration={engine.state.duration}
           lyrics={lyrics}
           lyricsLoading={lyricsLoading}
@@ -5191,25 +5225,12 @@ export function App() {
             title="Полноэкранный плеер"
             onClick={() => engine.state.currentTrack && setFocusOpen(true)}
           >
-            {prevCoverUrl && (
-              <img
-                key={`pb-prev-${prevCoverUrl}`}
-                className="pb-cover pb-cover-prev"
-                src={prevCoverUrl}
-                alt=""
-                aria-hidden="true"
-              />
-            )}
-            {engine.state.currentTrack?.coverUrl ? (
-              <img
-                key={engine.state.currentTrack.key}
-                className="pb-cover pb-cover-enter"
-                src={engine.state.currentTrack.coverUrl}
-                alt=""
-              />
-            ) : (
-              <div className="pb-cover tr-cover-empty"><IconMusic size={18} /></div>
-            )}
+            <SmoothCover
+              src={engine.state.currentTrack?.thumbUrl || engine.state.currentTrack?.coverUrl}
+              className="pb-cover"
+              keepPrevious
+              fallback={<div className="pb-cover tr-cover-empty"><IconMusic size={18} /></div>}
+            />
             <span className="pb-cover-expand" aria-hidden="true">
               <IconMaximize size={15} />
             </span>
@@ -5292,33 +5313,14 @@ export function App() {
               {engine.state.repeat === 'one' && <span className="repeat-one">1</span>}
             </button>
           </div>
-          <div className="pb-seek-row">
-            <span className="pb-time">{engine.state.currentTrack?.isRadio ? 'LIVE' : formatTime(scrubRatio !== null ? scrubRatio * engine.state.duration : engine.state.currentTime)}</span>
-            <div
-              ref={seekBarRef}
-              className="pb-seek"
-              onPointerDown={handleSeekPointerDown}
-              onMouseMove={handleSeekMouseMove}
-              onMouseLeave={() => setSeekHover(null)}
-            >
-              <div
-                className={`pb-seek-fill ${engine.state.isCrossfading ? 'crossfading' : ''}`}
-                style={{ width: `${engine.state.currentTrack?.isRadio ? 100 : progress * 100}%` }}
-              />
-              {!engine.state.currentTrack?.isRadio && (
-                <span className="pb-seek-thumb" style={{ left: `${progress * 100}%` }} />
-              )}
-              {(scrubRatio !== null || seekHover) && !engine.state.currentTrack?.isRadio && (() => {
-                const tipRatio = scrubRatio !== null ? scrubRatio : seekHover!.ratio;
-                return (
-                  <span className="seek-tooltip" style={{ left: `${tipRatio * 100}%` }}>
-                    {formatTime(tipRatio * engine.state.duration)}
-                  </span>
-                );
-              })()}
-            </div>
-            <span className="pb-time">{engine.state.currentTrack?.isRadio ? 'ЭФИР' : formatTime(engine.state.duration)}</span>
-          </div>
+          <PlayerSeekRow
+            isRadio={Boolean(engine.state.currentTrack?.isRadio)}
+            duration={engine.state.duration}
+            isCrossfading={engine.state.isCrossfading}
+            subscribeTime={engine.subscribeTime}
+            getPlaybackTime={engine.getPlaybackTime}
+            onSeek={engine.seek}
+          />
         </div>
 
         <div className="pb-right">
@@ -5539,7 +5541,8 @@ export function App() {
         open={focusOpen}
         track={engine.state.currentTrack}
         isPlaying={engine.state.isPlaying}
-        currentTime={engine.state.currentTime}
+        subscribeTime={engine.subscribeTime}
+        getPlaybackTime={engine.getPlaybackTime}
         duration={engine.state.duration}
         shuffle={engine.state.shuffle}
         repeat={engine.state.repeat}

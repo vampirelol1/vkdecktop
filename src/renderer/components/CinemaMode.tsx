@@ -17,7 +17,9 @@ import type {
   VkVideoClip,
 } from '../../shared/types';
 import { findActiveLyricIndex } from '../utils/lyricsHelper';
+import { toCachedCoverUrl } from '../utils/coverCache';
 import { ArtistLinks } from './ArtistLinks';
+import { SmoothCover } from './SmoothCover';
 import {
   IconClose,
   IconHeart,
@@ -257,6 +259,10 @@ export function CinemaMode({
   }, [currentTime]);
 
   // Smooth 60fps interpolated playback clock for fluid word-by-word lyrics reveal
+  void cinemaBeatGlow;
+  void getAnalyser;
+
+  const isSynced = Boolean(lyrics && lyrics.timestamps.length >= 2);
   const timeSyncRef = useRef({ baseTime: currentTime, perfNow: performance.now(), playing: isPlaying });
   const [liveTimeMs, setLiveTimeMs] = useState(currentTime * 1000);
 
@@ -270,46 +276,40 @@ export function CinemaMode({
   }, [currentTime, isPlaying, track.key]);
 
   useEffect(() => {
-    if (!open || !isPlaying) return;
-    let raf = 0;
-    const tick = () => {
+    if (!open || !isPlaying || !isSynced) return;
+    let timerId: number | null = null;
+    const syncTime = () => {
       const s = timeSyncRef.current;
       const elapsedSec = s.playing ? Math.max(0, (performance.now() - s.perfNow) / 1000) : 0;
       setLiveTimeMs((s.baseTime + elapsedSec) * 1000);
-      raf = requestAnimationFrame(tick);
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [open, isPlaying]);
-
-  // Subtle bass beat-reactive glow via DOM CSS variable (zero React re-renders)
-  useEffect(() => {
-    if (!open || !cinemaBeatGlow || !isPlaying) {
-      rootRef.current?.style.setProperty('--beat-glow', '0');
-      return;
-    }
-    let raf = 0;
-    let smooth = 0;
-    const buf = new Uint8Array(64);
-    const loop = () => {
-      const analyser = getAnalyser();
-      if (analyser) {
-        analyser.getByteFrequencyData(buf);
-        let sum = 0;
-        const bins = 10;
-        for (let i = 0; i < bins; i++) sum += buf[i] ?? 0;
-        const raw = sum / (bins * 255);
-        smooth = raw > smooth ? smooth * 0.45 + raw * 0.55 : smooth * 0.88 + raw * 0.12;
-        rootRef.current?.style.setProperty('--beat-glow', smooth.toFixed(3));
+    const startTimer = () => {
+      if (document.hidden || timerId !== null) return;
+      timerId = window.setInterval(() => {
+        if (!document.hidden) syncTime();
+      }, 75);
+    };
+    const stopTimer = () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
       }
-      raf = requestAnimationFrame(loop);
     };
-    raf = requestAnimationFrame(loop);
+    const onVis = () => {
+      if (document.hidden) {
+        stopTimer();
+      } else {
+        syncTime();
+        startTimer();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    startTimer();
     return () => {
-      cancelAnimationFrame(raf);
-      rootRef.current?.style.setProperty('--beat-glow', '0');
+      document.removeEventListener('visibilitychange', onVis);
+      stopTimer();
     };
-  }, [open, cinemaBeatGlow, isPlaying, getAnalyser]);
+  }, [open, isPlaying, isSynced]);
 
   // Auto-hide UI after 3.5s inactivity while playing (never hide under hovered controls)
   const resetIdle = useCallback(() => {
@@ -391,16 +391,20 @@ export function CinemaMode({
   // Bind MP4 / HLS stream to background <video>
   useEffect(() => {
     const video = videoRef.current;
-    if (videoHlsRef.current) {
-      videoHlsRef.current.destroy();
-      videoHlsRef.current = null;
-    }
-    if (!video || !activeClip?.videoUrl) {
-      if (video) {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
+    const releaseVideo = (el: HTMLVideoElement | null) => {
+      if (videoHlsRef.current) {
+        try { videoHlsRef.current.detachMedia(); } catch { /* ignore */ }
+        try { videoHlsRef.current.destroy(); } catch { /* ignore */ }
+        videoHlsRef.current = null;
       }
+      if (el) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+      }
+    };
+    releaseVideo(video);
+    if (!video || !activeClip?.videoUrl) {
       setVideoReady(false);
       return;
     }
@@ -442,10 +446,25 @@ export function CinemaMode({
 
     if (activeClip.isHls && Hls.isSupported()) {
       const hls = new Hls({
-        enableWorker: true,
+        enableWorker: false,
         lowLatencyMode: false,
+        capLevelToPlayerSize: true,
+        backBufferLength: 2,
+        maxBufferLength: 6,
+        maxMaxBufferLength: 10,
+        maxBufferSize: 6 * 1000 * 1000,
       });
       videoHlsRef.current = hls;
+      hls.on(Hls.Events.MANIFEST_PARSED, (_ev, data) => {
+        if (videoHlsRef.current !== hls) return;
+        const levels = data?.levels ?? [];
+        let capIdx = -1;
+        for (let i = 0; i < levels.length; i++) {
+          const h = levels[i]?.height || 0;
+          if (h > 0 && h <= 720) capIdx = i;
+        }
+        if (capIdx >= 0) hls.autoLevelCapping = capIdx;
+      });
       hls.loadSource(activeClip.videoUrl);
       hls.attachMedia(video);
       hls.on(Hls.Events.ERROR, (_, data) => {
@@ -467,10 +486,7 @@ export function CinemaMode({
       video.removeEventListener('loadedmetadata', onLoadedMeta);
       video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('error', onError);
-      if (videoHlsRef.current) {
-        videoHlsRef.current.destroy();
-        videoHlsRef.current = null;
-      }
+      releaseVideo(video);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeClip?.videoUrl, activeClip?.isHls, track.key]);
@@ -493,7 +509,6 @@ export function CinemaMode({
     };
   }, []);
 
-  const isSynced = Boolean(lyrics && lyrics.timestamps.length >= 2);
   const activeIdx = isSynced && lyrics ? findActiveLyricIndex(lyrics.timestamps, liveTimeMs, lyricOffsetMs) : -1;
   const activeLineObj = isSynced && lyrics && activeIdx >= 0 ? lyrics.timestamps[activeIdx] : null;
   const nextBeginMs =
@@ -666,6 +681,8 @@ export function CinemaMode({
       }
     : { '--cinema-accent': 'var(--accent)' }) as unknown as CSSProperties;
 
+  const videoActive = videoReady && !videoError && Boolean(activeClip);
+
   return (
     <div
       ref={rootRef}
@@ -675,30 +692,34 @@ export function CinemaMode({
       onPointerDown={resetIdle}
       onKeyDown={resetIdle}
     >
-      {/* Layer 1: Cover Mesh + Breathing Cover Fallback */}
-      <div className="focus-mesh" aria-hidden="true">
-        <span className="focus-orb o1" />
-        <span className="focus-orb o2" />
-        <span className="focus-orb o3" />
-        <span className="focus-orb o4" />
-      </div>
-      {track.coverUrl && (
-        <div
-          className={`cinema-cover-fallback ${isPlaying ? 'playing' : ''}`}
-          style={{ backgroundImage: `url("${track.coverUrl}")` }}
-          aria-hidden="true"
-        />
+      {/* Layer 1: Cover Mesh + Breathing Cover Fallback (unmounted behind active video) */}
+      {!videoActive && (
+        <>
+          <div className={`focus-mesh ${isPlaying ? 'playing' : ''}`} aria-hidden="true">
+            <span className="focus-orb o1" />
+            <span className="focus-orb o2" />
+            <span className="focus-orb o3" />
+            <span className="focus-orb o4" />
+          </div>
+          {track.coverUrl && (
+            <div
+              className={`cinema-cover-fallback ${isPlaying ? 'playing' : ''}`}
+              style={{ backgroundImage: `url("${toCachedCoverUrl(track.thumbUrl || track.coverUrl)}")` }}
+              aria-hidden="true"
+            />
+          )}
+        </>
       )}
 
       {/* Layer 1b: Real Music Video Clip (muted, synced) */}
       <video
         ref={videoRef}
-        className={`cinema-video ${videoReady && !videoError && activeClip ? 'visible' : ''}`}
+        className={`cinema-video ${videoActive ? 'visible' : ''}`}
         muted
         loop
         playsInline
         autoPlay
-        preload="auto"
+        preload="metadata"
       />
       <div className="cinema-scrim" aria-hidden="true" />
 
@@ -834,7 +855,7 @@ export function CinemaMode({
               style={wheelSlotStyle(rel)}
             >
               {qt.coverUrl ? (
-                <img className="cinema-q-cover" src={qt.thumbUrl || qt.coverUrl} alt="" decoding="async" />
+                <img className="cinema-q-cover" src={toCachedCoverUrl(qt.thumbUrl || qt.coverUrl)} alt="" decoding="async" />
               ) : (
                 <div className="cinema-q-cover fallback"><IconMusic size={15} /></div>
               )}
@@ -866,11 +887,12 @@ export function CinemaMode({
         }}
       >
         <div className="cinema-pill-track">
-          {track.coverUrl ? (
-            <img className="cinema-pill-cover" src={track.coverUrl} alt="" />
-          ) : (
-            <div className="cinema-pill-cover fallback"><IconMusic size={16} /></div>
-          )}
+          <SmoothCover
+            src={track.thumbUrl || track.coverUrl}
+            className="cinema-pill-cover"
+            keepPrevious
+            fallback={<div className="cinema-pill-cover fallback"><IconMusic size={16} /></div>}
+          />
           <div className="cinema-pill-meta">
             <div className="cinema-pill-title">{track.title}</div>
             <div className="cinema-pill-artists">

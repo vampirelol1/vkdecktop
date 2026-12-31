@@ -68,6 +68,62 @@ interface PreloadedDeck {
 
 type CrossfadeMode = 'none' | 'auto' | 'manual';
 
+export type TimeListener = (time: number, duration: number) => void;
+export type TimeSubscribeFn = (cb: TimeListener) => () => void;
+
+const AUDIO_HLS_CONFIG: Partial<ConstructorParameters<typeof Hls>[0]> = {
+  enableWorker: false,
+  lowLatencyMode: false,
+  backBufferLength: 8,
+  maxBufferLength: 12,
+  maxMaxBufferLength: 24,
+  maxBufferSize: 8 * 1000 * 1000,
+};
+
+export function usePlaybackTime(
+  subscribeTime: TimeSubscribeFn,
+  getPlaybackTime: () => { currentTime: number; duration: number },
+  active = true,
+  minIntervalMs = 250
+): number {
+  const [time, setTime] = useState<number>(() => getPlaybackTime().currentTime);
+  const lastAtRef = useRef<number>(0);
+  const lastValRef = useRef<number>(getPlaybackTime().currentTime);
+
+  useEffect(() => {
+    if (!active) return;
+    const flush = (next: number) => {
+      lastValRef.current = next;
+      lastAtRef.current = performance.now();
+      setTime(next);
+    };
+    const initial = getPlaybackTime().currentTime;
+    if (Math.abs(initial - lastValRef.current) > 0.05) {
+      flush(initial);
+    }
+    const unsub = subscribeTime((t) => {
+      if (document.hidden) return;
+      const now = performance.now();
+      const jumped = Math.abs(t - lastValRef.current) > 1.0 || t < 0.15;
+      if (jumped || now - lastAtRef.current >= minIntervalMs) {
+        flush(t);
+      }
+    });
+    const onVis = () => {
+      if (!document.hidden) {
+        flush(getPlaybackTime().currentTime);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      unsub();
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [subscribeTime, getPlaybackTime, active, minIntervalMs]);
+
+  return time;
+}
+
 const PAUSE_FADE_SEC = 0.38;
 const RESUME_FADE_SEC = 0.34;
 const PAUSE_STOP_DELAY_MS = 430;
@@ -111,7 +167,8 @@ export function useAudioEngine(
   crossfadeSec = 0,
   onQueueEnd?: (lastTrack: VkTrack) => Promise<VkTrack[]>,
   infiniteQueue = false,
-  normalizeVolume = false
+  normalizeVolume = false,
+  highFreqClock = false
 ) {
   const initialSessionRef = useRef<SavedSession | null>(readSavedSession());
   const pendingResumeTimeRef = useRef<number | null>(
@@ -141,6 +198,9 @@ export function useAudioEngine(
   const autoWaveFetchingRef = useRef(false);
   const pauseFadeTimerRef = useRef<number | null>(null);
   const pausingRef = useRef(false);
+  const audioCtxSuspendTimerRef = useRef<number | null>(null);
+  const highFreqClockRef = useRef(highFreqClock);
+  const chainSignatureRef = useRef<string>('');
   const preloadedRef = useRef<PreloadedDeck | null>(null);
   const preloadInFlightKeyRef = useRef<string | null>(null);
   const plannedNextIdxRef = useRef<number | null>(null);
@@ -159,7 +219,33 @@ export function useAudioEngine(
   });
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [currentTime, setCurrentTime] = useState(() => initialSessionRef.current?.currentTime ?? 0);
+  const currentTimeRef = useRef<number>(initialSessionRef.current?.currentTime ?? 0);
+  const durationRef = useRef<number>(
+    initialSessionRef.current ? (initialSessionRef.current.queue[initialSessionRef.current.currentIndex]?.duration ?? 0) : 0
+  );
+  const timeListenersRef = useRef<Set<TimeListener>>(new Set());
+  const emitTime = useCallback((t: number, d?: number) => {
+    const safeT = Number.isFinite(t) ? t : 0;
+    currentTimeRef.current = safeT;
+    if (typeof d === 'number' && Number.isFinite(d) && d > 0) {
+      durationRef.current = d;
+    }
+    const curD = durationRef.current;
+    timeListenersRef.current.forEach((cb) => cb(safeT, curD));
+  }, []);
+  const subscribeTime = useCallback<TimeSubscribeFn>((cb) => {
+    timeListenersRef.current.add(cb);
+    return () => {
+      timeListenersRef.current.delete(cb);
+    };
+  }, []);
+  const getPlaybackTime = useCallback(
+    () => ({ currentTime: currentTimeRef.current, duration: durationRef.current }),
+    []
+  );
+  const setCurrentTime = useCallback((t: number) => {
+    emitTime(t);
+  }, [emitTime]);
   const [duration, setDuration] = useState(() => {
     const s = initialSessionRef.current;
     return s ? (s.queue[s.currentIndex]?.duration ?? 0) : 0;
@@ -197,6 +283,7 @@ export function useAudioEngine(
   useEffect(() => { onTrackStartedRef.current = onTrackStarted; }, [onTrackStarted]);
   useEffect(() => { onQueueEndRef.current = onQueueEnd; }, [onQueueEnd]);
   useEffect(() => { infiniteQueueRef.current = infiniteQueue; }, [infiniteQueue]);
+  useEffect(() => { highFreqClockRef.current = highFreqClock; }, [highFreqClock]);
   useEffect(() => { crossfadeSecRef.current = Math.max(0, Math.min(12, Number(crossfadeSec) || 0)); }, [crossfadeSec]);
 
   const persistSession = useCallback((timeOverride?: number) => {
@@ -233,9 +320,75 @@ export function useAudioEngine(
 
   useEffect(() => {
     if (!isPlaying) return;
-    const t = window.setInterval(() => persistSession(), 5000);
-    return () => clearInterval(t);
+    const t = window.setInterval(() => persistSession(), 20000);
+    const onVis = () => {
+      if (document.hidden) persistSession();
+    };
+    const onUnload = () => persistSession();
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('beforeunload', onUnload);
+    };
   }, [isPlaying, persistSession]);
+
+  const rewireAudioChain = useCallback(() => {
+    const preamp = preampRef.current;
+    const masterFade = masterFadeGainRef.current;
+    if (!preamp || !masterFade || !audioCtxRef.current) return;
+
+    const useEq = Boolean(eqRef.current.enabled);
+    const useNorm = Boolean(normalizeVolumeRef.current);
+    const surroundMode = useEq ? (eqRef.current.surround ?? 'off') : 'off';
+    const sig = `${useEq}:${useNorm}:${surroundMode}`;
+    if (chainSignatureRef.current === sig) return;
+    chainSignatureRef.current = sig;
+
+    const safeDisconnect = (node: AudioNode | null | undefined) => {
+      if (!node) return;
+      try { node.disconnect(); } catch { /* ignore */ }
+    };
+
+    safeDisconnect(preamp);
+    safeDisconnect(bassBoostRef.current);
+    for (const f of filtersRef.current) safeDisconnect(f);
+    safeDisconnect(compressorRef.current);
+    safeDisconnect(makeupGainRef.current);
+    safeDisconnect(dryGainRef.current);
+    safeDisconnect(convolverRef.current);
+    safeDisconnect(wetGainRef.current);
+
+    let tail: AudioNode = preamp;
+    if (useEq && bassBoostRef.current && filtersRef.current.length > 0) {
+      tail.connect(bassBoostRef.current);
+      tail = bassBoostRef.current;
+      for (const f of filtersRef.current) {
+        tail.connect(f);
+        tail = f;
+      }
+    }
+    if (useNorm && compressorRef.current && makeupGainRef.current) {
+      tail.connect(compressorRef.current);
+      compressorRef.current.connect(makeupGainRef.current);
+      tail = makeupGainRef.current;
+    }
+    if (
+      surroundMode !== 'off' &&
+      dryGainRef.current &&
+      convolverRef.current &&
+      wetGainRef.current
+    ) {
+      tail.connect(dryGainRef.current);
+      tail.connect(convolverRef.current);
+      convolverRef.current.connect(wetGainRef.current);
+      dryGainRef.current.connect(masterFade);
+      wetGainRef.current.connect(masterFade);
+    } else {
+      tail.connect(masterFade);
+    }
+  }, []);
 
   const applyFxSettings = useCallback((nextEq: EqSettings) => {
     filtersRef.current.forEach((filter, idx) => {
@@ -275,7 +428,8 @@ export function useAudioEngine(
         wetGainRef.current.gain.value = mode === 'studio' ? 0.18 : 0.26;
       }
     }
-  }, []);
+    rewireAudioChain();
+  }, [rewireAudioChain]);
 
   useEffect(() => {
     eqRef.current = eq;
@@ -303,7 +457,8 @@ export function useAudioEngine(
     if (makeup) {
       makeup.gain.value = enabled ? 1.32 : 1.0;
     }
-  }, []);
+    rewireAudioChain();
+  }, [rewireAudioChain]);
 
   useEffect(() => {
     normalizeVolumeRef.current = normalizeVolume;
@@ -346,6 +501,13 @@ export function useAudioEngine(
       pauseFadeTimerRef.current = null;
     }
     pausingRef.current = false;
+  }, []);
+
+  const cancelAudioCtxSuspend = useCallback(() => {
+    if (audioCtxSuspendTimerRef.current !== null) {
+      window.clearTimeout(audioCtxSuspendTimerRef.current);
+      audioCtxSuspendTimerRef.current = null;
+    }
   }, []);
 
   const scheduleMasterFade = useCallback(
@@ -533,17 +695,62 @@ export function useAudioEngine(
     }, Math.ceil(dur * 1000) + 120);
   }, [clearDeckTimers, stopDeck]);
 
+  // Suspend WebAudio DSP graph while paused (after smooth pause fade finishes)
+  useEffect(() => {
+    if (isPlaying) {
+      cancelAudioCtxSuspend();
+      return;
+    }
+    cancelAudioCtxSuspend();
+    audioCtxSuspendTimerRef.current = window.setTimeout(() => {
+      audioCtxSuspendTimerRef.current = null;
+      if (pausingRef.current) return;
+      const decks = decksRef.current;
+      const allPaused = !decks || (decks[0].audio.paused && decks[1].audio.paused);
+      if (allPaused && audioCtxRef.current && audioCtxRef.current.state === 'running') {
+        void audioCtxRef.current.suspend().catch(() => {});
+      }
+    }, 1400);
+    return () => cancelAudioCtxSuspend();
+  }, [isPlaying, cancelAudioCtxSuspend]);
+
   // Smooth 80ms clock ticker while playing + standby preload + pre-end auto-crossfade trigger
   const autoCrossfadeRef = useRef<() => void>(() => {});
   const preloadNextRef = useRef<() => void>(() => {});
   useEffect(() => {
     if (!isPlaying) return;
+    let lastUiSyncAt = 0;
+    let lastSyncedDur = -1;
+    const syncClockUi = (force = false) => {
+      const audio = audioRef.current;
+      if (!audio || audio.paused || pausingRef.current) return;
+      const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : undefined;
+      if (dur !== undefined) durationRef.current = dur;
+      if (document.hidden && !force) return;
+      const now = performance.now();
+      const minInterval = highFreqClockRef.current ? 80 : 250;
+      if (force || now - lastUiSyncAt >= minInterval) {
+        lastUiSyncAt = now;
+        emitTime(audio.currentTime, dur);
+      }
+      if (dur !== undefined) {
+        if (force || Math.abs(dur - lastSyncedDur) > 0.25) {
+          lastSyncedDur = dur;
+          setDuration(dur);
+        }
+      }
+    };
+    const onVis = () => {
+      if (!document.hidden) {
+        syncClockUi(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
     const timer = window.setInterval(() => {
       const audio = audioRef.current;
       if (audio && !audio.paused && !pausingRef.current) {
-        setCurrentTime(audio.currentTime);
+        syncClockUi(false);
         if (Number.isFinite(audio.duration) && audio.duration > 0) {
-          setDuration(audio.duration);
           const cf = crossfadeSecRef.current;
           const remaining = audio.duration - audio.currentTime;
           if (
@@ -567,8 +774,11 @@ export function useAudioEngine(
         }
       }
     }, 80);
-    return () => clearInterval(timer);
-  }, [isPlaying]);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      clearInterval(timer);
+    };
+  }, [isPlaying, emitTime]);
 
   // Hydrate initialVolume from persisted settings only once after it actually arrives
   useEffect(() => {
@@ -637,19 +847,6 @@ export function useAudioEngine(
           deck.gain = g;
         });
 
-        preamp.connect(bass);
-        let prev: AudioNode = bass;
-        for (const f of filters) {
-          prev.connect(f);
-          prev = f;
-        }
-        prev.connect(comp);
-        comp.connect(makeupGain);
-        makeupGain.connect(dryGain);
-        makeupGain.connect(convolver);
-        convolver.connect(wetGain);
-        dryGain.connect(masterFade);
-        wetGain.connect(masterFade);
         masterFade.connect(analyser);
         analyser.connect(ctx.destination);
 
@@ -664,16 +861,19 @@ export function useAudioEngine(
         wetGainRef.current = wetGain;
         masterFadeGainRef.current = masterFade;
         analyserRef.current = analyser;
+        chainSignatureRef.current = '';
         applyFxSettings(eqRef.current);
         applyNormalization(normalizeVolumeRef.current);
+        rewireAudioChain();
       } catch {
         // Fallback silently if Web Audio isn't available
       }
     }
+    cancelAudioCtxSuspend();
     if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
       void audioCtxRef.current.resume().catch(() => {});
     }
-  }, [applyFxSettings]);
+  }, [applyFxSettings, applyNormalization, cancelAudioCtxSuspend, rewireAudioChain]);
 
   const getAnalyser = useCallback(() => analyserRef.current, []);
 
@@ -1041,7 +1241,7 @@ export function useAudioEngine(
 
       try {
         if (isHls && Hls.isSupported()) {
-          const hls = new Hls({ enableWorker: true, lowLatencyMode: false });
+          const hls = new Hls(AUDIO_HLS_CONFIG);
           targetDeck.hls = hls;
           if (targetIdx === activeDeckIdxRef.current) hlsRef.current = hls;
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -1195,7 +1395,7 @@ export function useAudioEngine(
         preloadInFlightKeyRef.current = null;
 
         if (isHls && Hls.isSupported()) {
-          const hls = new Hls({ enableWorker: true, lowLatencyMode: false, maxBufferLength: 15, autoStartLoad: true });
+          const hls = new Hls({ ...AUDIO_HLS_CONFIG, autoStartLoad: true });
           deck.hls = hls;
           hls.on(Hls.Events.FRAG_BUFFERED, () => {
             if (preloadedRef.current === entry) entry.ready = true;
@@ -1247,6 +1447,7 @@ export function useAudioEngine(
     const master = masterFadeGainRef.current;
     if (audio.paused || pausingRef.current) {
       cancelPendingPauseFade();
+      cancelAudioCtxSuspend();
       if (ctx && master) {
         if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
         if (audio.paused) {
@@ -1289,7 +1490,7 @@ export function useAudioEngine(
         audio.pause();
       }
     }
-  }, [cancelPendingPauseFade, ensureAudioGraph, loadAndPlay, scheduleMasterFade, stopDeck]);
+  }, [cancelAudioCtxSuspend, cancelPendingPauseFade, ensureAudioGraph, loadAndPlay, scheduleMasterFade, stopDeck]);
 
   const playFromList = useCallback(
     (tracks: VkTrack[], startIndex: number) => {
@@ -1726,10 +1927,27 @@ export function useAudioEngine(
         setIsPlaying(false);
         reportToMain(trackRef.current, false, audio.currentTime, audio.duration || 0, true);
       };
+      let lastTuEmitAt = 0;
+      let lastTuDur = -1;
       const onTimeUpdate = () => {
         if (deckIdx !== activeDeckIdxRef.current) return;
-        setCurrentTime(audio.currentTime);
-        if (Number.isFinite(audio.duration) && audio.duration > 0) setDuration(audio.duration);
+        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : undefined;
+        if (dur !== undefined) {
+          durationRef.current = dur;
+          if (Math.abs(dur - lastTuDur) > 0.25) {
+            lastTuDur = dur;
+            setDuration(dur);
+          }
+        }
+        if (!document.hidden) {
+          const now = performance.now();
+          if (now - lastTuEmitAt >= 200) {
+            lastTuEmitAt = now;
+            emitTime(audio.currentTime, dur);
+          }
+        } else {
+          currentTimeRef.current = audio.currentTime;
+        }
         reportToMain(trackRef.current, !audio.paused, audio.currentTime, audio.duration || 0, false);
       };
       const onWaiting = () => {
@@ -1782,6 +2000,7 @@ export function useAudioEngine(
 
     return () => {
       cancelPendingPauseFade();
+      cancelAudioCtxSuspend();
       preloadedRef.current = null;
       preloadInFlightKeyRef.current = null;
       plannedNextIdxRef.current = null;
@@ -1795,6 +2014,7 @@ export function useAudioEngine(
         void audioCtxRef.current.close().catch(() => {});
         audioCtxRef.current = null;
       }
+      chainSignatureRef.current = '';
       analyserRef.current = null;
       filtersRef.current = [];
       preampRef.current = null;
@@ -1876,7 +2096,7 @@ export function useAudioEngine(
       currentTrack,
       isPlaying,
       isLoading,
-      currentTime,
+      currentTime: currentTimeRef.current,
       duration,
       volume,
       muted,
@@ -1887,6 +2107,8 @@ export function useAudioEngine(
       sleepRemainingSec,
       isCrossfading,
     } satisfies AudioEngineState,
+    subscribeTime,
+    getPlaybackTime,
     getAnalyser,
     playFromList,
     playShuffled,

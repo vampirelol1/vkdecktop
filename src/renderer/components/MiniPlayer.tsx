@@ -1,6 +1,10 @@
-import { type MouseEvent, type WheelEvent } from 'react';
-import type { VisualizerMode, VkTrack } from '../../shared/types';
+import { useMemo, type MouseEvent, type WheelEvent } from 'react';
+import type { VisualizerMode, VkLyricsResult, VkTrack } from '../../shared/types';
+import { usePlaybackTime, type TimeSubscribeFn } from '../player/useAudioEngine';
+import { findActiveLyricIndex } from '../utils/lyricsHelper';
+import { toCachedCoverUrl } from '../utils/coverCache';
 import { AudioVisualizer } from './AudioVisualizer';
+import { SmoothCover } from './SmoothCover';
 import {
   IconHeart,
   IconHeartFilled,
@@ -16,9 +20,11 @@ interface Props {
   track: VkTrack | null;
   isPlaying: boolean;
   isLoading: boolean;
-  currentTime: number;
+  subscribeTime: TimeSubscribeFn;
+  getPlaybackTime: () => { currentTime: number; duration: number };
   duration: number;
-  activeLyric: string;
+  lyrics: VkLyricsResult | null;
+  lyricOffsetMs?: number;
   visualizerEnabled: boolean;
   visualizerMode: VisualizerMode;
   isInLibrary: boolean;
@@ -44,9 +50,11 @@ export function MiniPlayer({
   track,
   isPlaying,
   isLoading,
-  currentTime,
+  subscribeTime,
+  getPlaybackTime,
   duration,
-  activeLyric,
+  lyrics,
+  lyricOffsetMs = 0,
   visualizerEnabled,
   visualizerMode,
   isInLibrary,
@@ -60,6 +68,13 @@ export function MiniPlayer({
   onSeek,
   onExpand,
 }: Props) {
+  const currentTime = usePlaybackTime(subscribeTime, getPlaybackTime, true, 250);
+  const activeLyric = useMemo(() => {
+    if (!lyrics || lyrics.timestamps.length < 2) return '';
+    const idx = findActiveLyricIndex(lyrics.timestamps, currentTime * 1000, lyricOffsetMs);
+    return idx >= 0 ? lyrics.timestamps[idx].line : '';
+  }, [lyrics, currentTime, lyricOffsetMs]);
+
   const handleWheel = (e: WheelEvent<HTMLDivElement>) => {
     const delta = e.deltaY < 0 ? 0.05 : -0.05;
     onVolumeChange(Math.max(0, Math.min(1, volume + delta)));
@@ -85,18 +100,19 @@ export function MiniPlayer({
       }}
     >
       {track?.coverUrl && (
-        <div className="mini-bg" style={{ backgroundImage: `url("${track.coverUrl}")` }} />
+        <div className="mini-bg" style={{ backgroundImage: `url("${toCachedCoverUrl(track.thumbUrl || track.coverUrl)}")` }} />
       )}
       <div className="mini-shade" />
 
       <div className="mini-content">
         <div className="mini-top">
           <div className="mini-cover-wrap">
-            {track?.coverUrl ? (
-              <img className="mini-cover" src={track.coverUrl} alt="" />
-            ) : (
-              <div className="mini-cover tr-cover-empty"><IconMusic size={22} /></div>
-            )}
+            <SmoothCover
+              src={track?.thumbUrl || track?.coverUrl}
+              className="mini-cover"
+              keepPrevious
+              fallback={<div className="mini-cover tr-cover-empty"><IconMusic size={22} /></div>}
+            />
           </div>
 
           <div className="mini-meta">

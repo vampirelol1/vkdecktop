@@ -1004,14 +1004,16 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(move |app| {
-            let proxy = tauri::async_runtime::block_on(MediaProxy::start())
-                .expect("failed to start media proxy");
-            let proxy_clone = proxy.clone();
-            let handle = app.handle().clone();
             let app_data_dir = app
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from("."));
+            let proxy = tauri::async_runtime::block_on(MediaProxy::start(Some(
+                app_data_dir.join("cover_cache"),
+            )))
+            .expect("failed to start media proxy");
+            let proxy_clone = proxy.clone();
+            let handle = app.handle().clone();
             settings::migrate_from_electron_if_needed(&app_data_dir);
 
             let resource_dir = app.path().resource_dir().ok();

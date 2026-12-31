@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { VkLyricsResult, VkTrack } from '../../shared/types';
 import { findActiveLyricIndex, isInstrumentalGap } from '../utils/lyricsHelper';
+import { usePlaybackTime, type TimeSubscribeFn } from '../player/useAudioEngine';
 import { ArtistLinks, splitTrackArtists } from './ArtistLinks';
 import {
   IconArrowDown,
@@ -21,7 +22,8 @@ const artistPhotoCache = new Map<string, string>();
 interface Props {
   openTab: DrawerTab;
   currentTrack: VkTrack | null;
-  currentTime: number;
+  subscribeTime: TimeSubscribeFn;
+  getPlaybackTime: () => { currentTime: number; duration: number };
   lyrics: VkLyricsResult | null;
   lyricsLoading: boolean;
   lyricOffsetMs?: number;
@@ -47,7 +49,8 @@ interface Props {
 export function NowPlayingDrawer({
   openTab,
   currentTrack,
-  currentTime,
+  subscribeTime,
+  getPlaybackTime,
   lyrics,
   lyricsLoading,
   lyricOffsetMs = 0,
@@ -79,6 +82,7 @@ export function NowPlayingDrawer({
   const [artistPhoto, setArtistPhoto] = useState<string>('');
 
   const isSynced = Boolean(lyrics && lyrics.timestamps.length >= 2);
+  const currentTime = usePlaybackTime(subscribeTime, getPlaybackTime, openTab === 'lyrics', 100);
   const currentMs = currentTime * 1000;
   const activeLine = isSynced && lyrics ? findActiveLyricIndex(lyrics.timestamps, currentMs, lyricOffsetMs) : -1;
   const showGap = isSynced && lyrics ? isInstrumentalGap(lyrics.timestamps, activeLine, currentMs, lyricOffsetMs) : false;

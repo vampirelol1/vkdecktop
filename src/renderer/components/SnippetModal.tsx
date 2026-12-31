@@ -194,9 +194,11 @@ export function SnippetModal({
 
       if (isHls && Hls.isSupported()) {
         const hls = new Hls({
-          enableWorker: true,
+          enableWorker: false,
           lowLatencyMode: false,
-          maxBufferLength: 20,
+          backBufferLength: 4,
+          maxBufferLength: 10,
+          maxBufferSize: 10 * 1000 * 1000,
           startPosition: initialWin[0] > 0 ? initialWin[0] : -1,
         });
         hlsRef.current = hls;
