@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { VkLyricsResult, VkTrack } from '../../shared/types';
 import { findActiveLyricIndex, isInstrumentalGap } from '../utils/lyricsHelper';
 import { usePlaybackTime, type TimeSubscribeFn } from '../player/useAudioEngine';
+import { toCachedCoverUrl } from '../utils/coverCache';
 import { ArtistLinks, splitTrackArtists } from './ArtistLinks';
+import { SmoothCover } from './SmoothCover';
 import {
   IconArrowDown,
   IconArrowUp,
@@ -18,6 +20,7 @@ import {
 export type DrawerTab = 'now' | 'lyrics' | 'queue' | null;
 
 const artistPhotoCache = new Map<string, string>();
+const TAB_ORDER: Record<Exclude<DrawerTab, null>, number> = { now: 0, lyrics: 1, queue: 2 };
 
 interface Props {
   openTab: DrawerTab;
@@ -80,6 +83,75 @@ export function NowPlayingDrawer({
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
   const [artistPhoto, setArtistPhoto] = useState<string>('');
+  const [mounted, setMounted] = useState(Boolean(openTab));
+  const [visible, setVisible] = useState(Boolean(openTab));
+  const [tabDir, setTabDir] = useState<'none' | 'forward' | 'back'>('none');
+  const [pillStyle, setPillStyle] = useState<{ left: number; width: number } | null>(null);
+  const lastTabRef = useRef<Exclude<DrawerTab, null>>(openTab ?? 'now');
+  const prevTabRef = useRef<Exclude<DrawerTab, null>>(openTab ?? 'now');
+  const closeTimerRef = useRef<number | null>(null);
+  const raf1Ref = useRef<number | null>(null);
+  const raf2Ref = useRef<number | null>(null);
+  const tabBtnRefs = useRef<Record<Exclude<DrawerTab, null>, HTMLButtonElement | null>>({
+    now: null,
+    lyrics: null,
+    queue: null,
+  });
+
+  const activeTab: Exclude<DrawerTab, null> = openTab ?? lastTabRef.current;
+
+  useEffect(() => {
+    const cancelPending = () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      if (raf1Ref.current !== null) {
+        window.cancelAnimationFrame(raf1Ref.current);
+        raf1Ref.current = null;
+      }
+      if (raf2Ref.current !== null) {
+        window.cancelAnimationFrame(raf2Ref.current);
+        raf2Ref.current = null;
+      }
+    };
+
+    cancelPending();
+    if (openTab) {
+      if (mounted && visible && openTab !== prevTabRef.current) {
+        setTabDir(TAB_ORDER[openTab] >= TAB_ORDER[prevTabRef.current] ? 'forward' : 'back');
+      } else {
+        setTabDir('none');
+      }
+      prevTabRef.current = openTab;
+      lastTabRef.current = openTab;
+      setMounted(true);
+      raf1Ref.current = window.requestAnimationFrame(() => {
+        raf1Ref.current = null;
+        raf2Ref.current = window.requestAnimationFrame(() => {
+          raf2Ref.current = null;
+          setVisible(true);
+        });
+      });
+    } else if (mounted) {
+      setVisible(false);
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        setMounted(false);
+      }, 270);
+    }
+
+    return cancelPending;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openTab]);
+
+  useLayoutEffect(() => {
+    if (!mounted) return;
+    const btn = tabBtnRefs.current[activeTab];
+    if (btn) {
+      setPillStyle({ left: btn.offsetLeft, width: btn.offsetWidth });
+    }
+  }, [mounted, activeTab, queue.length]);
 
   const isSynced = Boolean(lyrics && lyrics.timestamps.length >= 2);
   const currentTime = usePlaybackTime(subscribeTime, getPlaybackTime, openTab === 'lyrics', 100);
@@ -90,6 +162,7 @@ export function NowPlayingDrawer({
   const primaryArtist = currentTrack ? (splitTrackArtists(currentTrack)[0] ?? { name: currentTrack.artist }) : null;
 
   useEffect(() => {
+    if (!openTab) return;
     if (openTab !== 'now' || !primaryArtist?.name) {
       setArtistPhoto('');
       return;
@@ -170,58 +243,75 @@ export function NowPlayingDrawer({
     scrollActiveLine('smooth');
   };
 
-  if (!openTab) return null;
+  if (!mounted) return null;
 
   const nextTrack =
     currentIndex >= 0 && currentIndex + 1 < queue.length ? queue[currentIndex + 1] : null;
 
   return (
-    <aside className="np-drawer">
-      <div className="np-drawer-head">
-        <div className="np-tabs">
-          <button
-            className={`np-tab ${openTab === 'now' ? 'active' : ''}`}
-            onClick={() => onTabChange('now')}
-          >
-            Сейчас
-          </button>
-          <button
-            className={`np-tab ${openTab === 'lyrics' ? 'active' : ''}`}
-            onClick={() => onTabChange('lyrics')}
-          >
-            Текст
-          </button>
-          <button
-            className={`np-tab ${openTab === 'queue' ? 'active' : ''}`}
-            onClick={() => onTabChange('queue')}
-          >
-            Очередь ({queue.length})
+    <div className={`np-drawer-slot ${visible ? 'open' : 'closing'}`}>
+      <aside className="np-drawer">
+        <div className="np-drawer-head">
+          <div className={`np-tabs ${pillStyle ? 'has-indicator' : ''}`}>
+            {pillStyle && (
+              <span
+                className="np-tab-indicator"
+                style={{
+                  transform: `translateX(${pillStyle.left}px)`,
+                  width: `${pillStyle.width}px`,
+                }}
+                aria-hidden="true"
+              />
+            )}
+            <button
+              ref={(el) => { tabBtnRefs.current.now = el; }}
+              className={`np-tab ${activeTab === 'now' ? 'active' : ''}`}
+              onClick={() => onTabChange('now')}
+            >
+              Сейчас
+            </button>
+            <button
+              ref={(el) => { tabBtnRefs.current.lyrics = el; }}
+              className={`np-tab ${activeTab === 'lyrics' ? 'active' : ''}`}
+              onClick={() => onTabChange('lyrics')}
+            >
+              Текст
+            </button>
+            <button
+              ref={(el) => { tabBtnRefs.current.queue = el; }}
+              className={`np-tab ${activeTab === 'queue' ? 'active' : ''}`}
+              onClick={() => onTabChange('queue')}
+            >
+              Очередь ({queue.length})
+            </button>
+          </div>
+          <button className="icon-btn" onClick={onClose}>
+            <IconClose size={14} />
           </button>
         </div>
-        <button className="icon-btn" onClick={onClose}>
-          <IconClose size={14} />
-        </button>
-      </div>
 
-      <div className="np-drawer-body" ref={scrollContainerRef} onWheel={handleManualScroll} onTouchMove={handleManualScroll}>
-        {showJumpBtn && openTab === 'lyrics' && isSynced && (
-          <button className="lyric-jump-btn" onClick={jumpToCurrent}>
-            ↓ К текущей строке
-          </button>
-        )}
+        <div className="np-drawer-body" ref={scrollContainerRef} onWheel={handleManualScroll} onTouchMove={handleManualScroll}>
+          {showJumpBtn && activeTab === 'lyrics' && isSynced && (
+            <button className="lyric-jump-btn" onClick={jumpToCurrent}>
+              ↓ К текущей строке
+            </button>
+          )}
 
-        {openTab === 'now' ? (
-          !currentTrack ? (
-            <div className="empty-state">Включите трек, чтобы увидеть детали</div>
-          ) : (
-            <div className="np-now-view">
-              <div className="np-now-cover-wrap">
-                {currentTrack.coverUrl ? (
-                  <img className="np-now-cover" src={currentTrack.coverUrl} alt="" />
-                ) : (
-                  <div className="np-now-cover tr-cover-empty"><IconMusic size={48} /></div>
-                )}
-              </div>
+          <div key={activeTab} className={`np-tab-pane dir-${tabDir}`}>
+          {activeTab === 'now' ? (
+            !currentTrack ? (
+              <div className="empty-state">Включите трек, чтобы увидеть детали</div>
+            ) : (
+              <div className="np-now-view">
+                <div className="np-now-cover-wrap">
+                  <SmoothCover
+                    src={currentTrack.coverUrl}
+                    placeholderSrc={currentTrack.thumbUrl}
+                    className="np-now-cover"
+                    keepPrevious
+                    fallback={<div className="np-now-cover tr-cover-empty"><IconMusic size={48} /></div>}
+                  />
+                </div>
 
               <div className="np-now-meta-row">
                 <div className="np-now-meta">
@@ -257,7 +347,7 @@ export function NowPlayingDrawer({
                     onClick={() => onArtistClick(primaryArtist.name, primaryArtist.id)}
                   >
                     {artistPhoto ? (
-                      <img className="np-artist-photo" src={artistPhoto} alt="" />
+                      <img className="np-artist-photo" src={toCachedCoverUrl(artistPhoto)} alt="" loading="lazy" decoding="async" />
                     ) : (
                       <div className="np-artist-photo fallback"><IconUser size={18} /></div>
                     )}
@@ -278,7 +368,7 @@ export function NowPlayingDrawer({
                     onClick={() => onOpenAlbum(currentTrack)}
                   >
                     {currentTrack.album.coverUrl ? (
-                      <img className="np-album-cover" src={currentTrack.album.coverUrl} alt="" />
+                      <img className="np-album-cover" src={toCachedCoverUrl(currentTrack.album.coverUrl)} alt="" loading="lazy" decoding="async" />
                     ) : (
                       <div className="np-album-cover fallback"><IconMusic size={16} /></div>
                     )}
@@ -304,7 +394,7 @@ export function NowPlayingDrawer({
                     onClick={() => onPlayFromQueue(queue, currentIndex + 1)}
                   >
                     {nextTrack.coverUrl ? (
-                      <img className="np-album-cover" src={nextTrack.coverUrl} alt="" />
+                      <img className="np-album-cover" src={toCachedCoverUrl(nextTrack.thumbUrl || nextTrack.coverUrl)} alt="" loading="lazy" decoding="async" />
                     ) : (
                       <div className="np-album-cover fallback"><IconMusic size={16} /></div>
                     )}
@@ -317,7 +407,7 @@ export function NowPlayingDrawer({
               )}
             </div>
           )
-        ) : openTab === 'lyrics' ? (
+        ) : activeTab === 'lyrics' ? (
           !currentTrack ? (
             <div className="empty-state">Включите трек, чтобы увидеть текст</div>
           ) : lyricsLoading ? (
@@ -329,10 +419,6 @@ export function NowPlayingDrawer({
           ) : (
             <div className="lyrics-box">
               <div className="lyrics-toolbar">
-                <span className={`sync-badge ${isSynced ? 'ok' : ''}`}>
-                  {isSynced ? '● Синхронизирован' : 'Без таймингов'}
-                  {lyrics.source ? ` · ${lyrics.source}` : ''}
-                </span>
                 <div style={{ display: 'flex', gap: 2 }}>
                   <button className="icon-btn" title="Копировать текст" onClick={onCopyLyrics}>
                     <IconCopy size={13} />
@@ -425,7 +511,7 @@ export function NowPlayingDrawer({
                 onClick={() => onPlayFromQueue(queue, i)}
               >
                 {t.coverUrl ? (
-                  <img className="queue-cover" src={t.coverUrl} alt="" />
+                  <img className="queue-cover" src={toCachedCoverUrl(t.thumbUrl || t.coverUrl)} alt="" loading="lazy" decoding="async" />
                 ) : (
                   <div className="queue-cover tr-cover-empty"><IconMusic size={14} /></div>
                 )}
@@ -452,7 +538,9 @@ export function NowPlayingDrawer({
             ))}
           </div>
         )}
+          </div>
       </div>
     </aside>
+    </div>
   );
 }

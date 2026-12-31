@@ -56,6 +56,16 @@ interface AudioDeck {
   gain: GainNode | null;
   fadeTimer: number | null;
   fallbackTimer: number | null;
+  fadingOut: boolean;
+  ownerReqId: number;
+  fadeDonePromise: Promise<void> | null;
+  resolveFadeDone: (() => void) | null;
+}
+
+function readGain(gainNode: GainNode | null, fallback = 1.0): number {
+  if (!gainNode) return fallback;
+  const v = gainNode.gain.value;
+  return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fallback;
 }
 
 interface PreloadedDeck {
@@ -127,6 +137,8 @@ export function usePlaybackTime(
 const PAUSE_FADE_SEC = 0.38;
 const RESUME_FADE_SEC = 0.34;
 const PAUSE_STOP_DELAY_MS = 430;
+const SWITCH_FADE_OUT_SEC = 0.32;
+const SWITCH_STOP_DELAY_EXTRA_MS = 35;
 
 function makeCosineFadeCurve(from: number, to: number, steps = 64): Float32Array<ArrayBuffer> {
   const curve = new Float32Array(new ArrayBuffer(steps * 4));
@@ -198,6 +210,7 @@ export function useAudioEngine(
   const autoWaveFetchingRef = useRef(false);
   const pauseFadeTimerRef = useRef<number | null>(null);
   const pausingRef = useRef(false);
+  const masterFadingDownRef = useRef(false);
   const audioCtxSuspendTimerRef = useRef<number | null>(null);
   const highFreqClockRef = useRef(highFreqClock);
   const chainSignatureRef = useRef<string>('');
@@ -560,22 +573,72 @@ export function useAudioEngine(
       cancelPendingPauseFade();
     }
     const deck = decks[idx];
+    deck.fadingOut = false;
+    deck.ownerReqId = -1;
     clearDeckTimers(deck);
     destroyDeckHls(idx);
+    if (deck.gain && audioCtxRef.current) {
+      const now = audioCtxRef.current.currentTime;
+      deck.gain.gain.cancelScheduledValues(now);
+      deck.gain.gain.setValueAtTime(0.0, now);
+    }
     deck.audio.pause();
     deck.audio.removeAttribute('src');
     deck.audio.load();
     deck.audio.volume = volumeRef.current;
     deck.audio.muted = mutedRef.current;
-    if (deck.gain && audioCtxRef.current) {
-      const now = audioCtxRef.current.currentTime;
-      deck.gain.gain.cancelScheduledValues(now);
-      deck.gain.gain.setValueAtTime(idx === activeDeckIdxRef.current ? 1.0 : 0.0, now);
-    }
+    const done = deck.resolveFadeDone;
+    deck.resolveFadeDone = null;
+    deck.fadeDonePromise = null;
+    done?.();
     if (!decks[0].fadeTimer && !decks[0].fallbackTimer && !decks[1].fadeTimer && !decks[1].fallbackTimer) {
       setIsCrossfading(false);
     }
   }, [cancelPendingPauseFade, clearDeckTimers, destroyDeckHls]);
+
+  const beginDeckDeclickOut = useCallback((idx: 0 | 1, baseDurationSec = SWITCH_FADE_OUT_SEC) => {
+    const decks = decksRef.current;
+    if (!decks) return;
+    const deck = decks[idx];
+    if (deck.fadingOut) return;
+    const playing = !deck.audio.paused && Boolean(deck.audio.src || deck.hls);
+    const ctx = audioCtxRef.current;
+    const curGain = readGain(deck.gain, 1.0);
+    if (!playing || !ctx || !deck.gain || curGain <= 0.005) {
+      stopDeck(idx);
+      return;
+    }
+    const dur = Math.max(0.06, Math.min(baseDurationSec, curGain * baseDurationSec));
+    clearDeckTimers(deck);
+    deck.fadingOut = true;
+    deck.ownerReqId = -1;
+    deck.fadeDonePromise = new Promise<void>((res) => {
+      deck.resolveFadeDone = res;
+    });
+    const now = ctx.currentTime;
+    const param = deck.gain.gain as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
+    if (typeof param.cancelAndHoldAtTime === 'function') {
+      try {
+        param.cancelAndHoldAtTime(now);
+      } catch {
+        param.cancelScheduledValues(now);
+        param.setValueAtTime(curGain, now);
+      }
+    } else {
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(curGain, now);
+    }
+    try {
+      param.setValueCurveAtTime(makeCosineFadeCurve(curGain, 0.0, 64), now, dur);
+    } catch {
+      param.setValueAtTime(curGain, now);
+      param.linearRampToValueAtTime(0.0, now + dur);
+    }
+    deck.fadeTimer = window.setTimeout(() => {
+      deck.fadeTimer = null;
+      if (deck.fadingOut) stopDeck(idx);
+    }, Math.ceil(dur * 1000) + SWITCH_STOP_DELAY_EXTRA_MS);
+  }, [clearDeckTimers, stopDeck]);
 
   const clearPreload = useCallback((stopStandbyIfPreloaded = true) => {
     preloadInFlightKeyRef.current = null;
@@ -637,6 +700,9 @@ export function useAudioEngine(
     const inDeck = decks[inIdx];
     clearDeckTimers(outDeck);
     clearDeckTimers(inDeck);
+    outDeck.fadingOut = true;
+    outDeck.ownerReqId = -1;
+    inDeck.fadingOut = false;
     const dur = Math.max(0.25, durationSec);
     setIsCrossfading(true);
 
@@ -646,7 +712,7 @@ export function useAudioEngine(
         void ctx.resume().catch(() => {});
       }
       const now = ctx.currentTime;
-      const startOut = Math.max(0.0001, Math.min(1.0, outDeck.gain.gain.value || 1.0));
+      const startOut = Math.max(0.0001, Math.min(1.0, readGain(outDeck.gain, 1.0)));
       const { fadeOut, fadeIn } = makeEqualPowerCurves(startOut, 64);
       fadeOut[0] = startOut;
       fadeIn[0] = 0.0001;
@@ -966,11 +1032,30 @@ export function useAudioEngine(
 
       ensureAudioGraph();
 
+      const ensureMasterGainAwake = () => {
+        const ctx = audioCtxRef.current;
+        const master = masterFadeGainRef.current;
+        if (!ctx || !master) return;
+        const cur = readGain(master, 1.0);
+        if (cur < 0.99 || masterFadingDownRef.current) {
+          masterFadingDownRef.current = false;
+          scheduleMasterFade(1.0, cur <= 0.02 ? 0.24 : 0.12, cur, cur <= 0.02 ? 0.01 : 0);
+        }
+      };
+
+      const waitForOutgoingFadeOut = async (outgoingIdx: 0 | 1): Promise<boolean> => {
+        const outDeck = decks[outgoingIdx];
+        if (outDeck.fadingOut && outDeck.fadeDonePromise) {
+          await outDeck.fadeDonePromise;
+        }
+        return playRequestIdRef.current === reqId;
+      };
+
       const oldIdx = activeDeckIdxRef.current;
       const otherIdx: 0 | 1 = oldIdx === 0 ? 1 : 0;
       const oldDeck = decks[oldIdx];
       const cf = crossfadeSecRef.current;
-      const oldPlaying = !oldDeck.audio.paused && Boolean(oldDeck.audio.src || oldDeck.hls);
+      const oldPlaying = !oldDeck.audio.paused && !oldDeck.fadingOut && Boolean(oldDeck.audio.src || oldDeck.hls);
       const canOverlap = cf > 0 && !forceRefresh && crossfadeMode !== 'none' && oldPlaying;
       const pre = preloadedRef.current;
       const preloadHit =
@@ -987,6 +1072,9 @@ export function useAudioEngine(
         const targetDeck = decks[otherIdx];
         const targetAudio = targetDeck.audio;
         const enriched = pre.enriched;
+        clearDeckTimers(targetDeck);
+        targetDeck.fadingOut = false;
+        targetDeck.ownerReqId = reqId;
         targetAudio.preservesPitch = true;
         targetAudio.playbackRate = 1;
         targetAudio.muted = mutedRef.current;
@@ -1012,10 +1100,14 @@ export function useAudioEngine(
             setCurrentTime(0);
             setDuration(enriched.duration || 0);
             setError(null);
+            ensureMasterGainAwake();
 
             await targetAudio.play();
             const ready = await waitForDeckAudioStart(targetAudio, reqId, 250);
-            if (!ready || playRequestIdRef.current !== reqId) return;
+            if (!ready || playRequestIdRef.current !== reqId) {
+              if (targetDeck.ownerReqId === reqId && !targetDeck.fadingOut) stopDeck(otherIdx);
+              return;
+            }
 
             const oldRemaining =
               Number.isFinite(oldDeck.audio.duration) && oldDeck.audio.duration > 0
@@ -1028,25 +1120,8 @@ export function useAudioEngine(
             runCrossfade(oldIdx, otherIdx, fadeDur);
             return;
           } else {
-            const ctx = audioCtxRef.current;
-            if (ctx && targetDeck.gain) {
-              if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
-              const now = ctx.currentTime;
-              targetDeck.gain.gain.cancelScheduledValues(now);
-              if (oldPlaying && oldDeck.gain) {
-                oldDeck.gain.gain.cancelScheduledValues(now);
-                oldDeck.gain.gain.setValueAtTime(Math.max(0.0001, oldDeck.gain.gain.value || 1.0), now);
-                oldDeck.gain.gain.linearRampToValueAtTime(0.0001, now + 0.08);
-                oldDeck.fadeTimer = window.setTimeout(() => {
-                  oldDeck.fadeTimer = null;
-                  if (oldIdx !== activeDeckIdxRef.current) stopDeck(oldIdx);
-                }, 90);
-                targetDeck.gain.gain.setValueAtTime(0.0001, now);
-                targetDeck.gain.gain.linearRampToValueAtTime(1.0, now + 0.06);
-              } else {
-                stopDeck(oldIdx);
-                targetDeck.gain.gain.setValueAtTime(1.0, now);
-              }
+            if (oldPlaying) {
+              beginDeckDeclickOut(oldIdx, SWITCH_FADE_OUT_SEC);
             } else {
               stopDeck(oldIdx);
             }
@@ -1062,10 +1137,23 @@ export function useAudioEngine(
             setCurrentTime(0);
             setDuration(enriched.duration || 0);
             setError(null);
-            if (masterFadeGainRef.current && audioCtxRef.current && masterFadeGainRef.current.gain.value < 0.99) {
-              scheduleMasterFade(1.0, 0.30, masterFadeGainRef.current.gain.value);
+            if (!(await waitForOutgoingFadeOut(oldIdx))) {
+              if (targetDeck.ownerReqId === reqId && !targetDeck.fadingOut) stopDeck(otherIdx);
+              return;
             }
+            const ctx = audioCtxRef.current;
+            if (ctx && targetDeck.gain) {
+              if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+              const now = ctx.currentTime;
+              targetDeck.gain.gain.cancelScheduledValues(now);
+              targetDeck.gain.gain.setValueAtTime(0.0001, now);
+              targetDeck.gain.gain.linearRampToValueAtTime(1.0, now + 0.015);
+            }
+            ensureMasterGainAwake();
             await targetAudio.play();
+            if (playRequestIdRef.current !== reqId) {
+              if (targetDeck.ownerReqId === reqId && !targetDeck.fadingOut) stopDeck(otherIdx);
+            }
             return;
           }
         } catch {
@@ -1077,22 +1165,20 @@ export function useAudioEngine(
 
       clearPreload(true);
       const declickOld = !canOverlap && oldPlaying && Boolean(audioCtxRef.current && oldDeck.gain);
+      let targetIdx: 0 | 1;
 
       if (canOverlap) {
         // Leave outgoing deck playing cleanly while resolving the incoming track
         stopDeck(otherIdx);
+        targetIdx = otherIdx;
       } else if (declickOld) {
         stopDeck(otherIdx);
         crossfadeTriggeredRef.current = false;
-        const ctx = audioCtxRef.current!;
-        const now = ctx.currentTime;
-        oldDeck.gain!.gain.cancelScheduledValues(now);
-        oldDeck.gain!.gain.setValueAtTime(Math.max(0.0, oldDeck.gain!.gain.value || 1.0), now);
-        oldDeck.gain!.gain.linearRampToValueAtTime(0.0, now + 0.08);
-        oldDeck.fadeTimer = window.setTimeout(() => {
-          oldDeck.fadeTimer = null;
-          if (oldIdx !== activeDeckIdxRef.current) stopDeck(oldIdx);
-        }, 130);
+        beginDeckDeclickOut(oldIdx, SWITCH_FADE_OUT_SEC);
+        activeDeckIdxRef.current = otherIdx;
+        audioRef.current = decks[otherIdx].audio;
+        hlsRef.current = null;
+        targetIdx = otherIdx;
         setError(null);
         setIsLoading(true);
         setCurrentIndex(index);
@@ -1103,18 +1189,11 @@ export function useAudioEngine(
         setDuration(track.duration || 0);
       } else {
         crossfadeTriggeredRef.current = false;
-        stopDeck(otherIdx);
-        clearDeckTimers(oldDeck);
-        destroyDeckHls(oldIdx);
-        oldDeck.audio.pause();
-        oldDeck.audio.removeAttribute('src');
-        oldDeck.audio.load();
-        oldDeck.audio.volume = volumeRef.current;
-        if (oldDeck.gain && audioCtxRef.current) {
-          const now = audioCtxRef.current.currentTime;
-          oldDeck.gain.gain.cancelScheduledValues(now);
-          oldDeck.gain.gain.setValueAtTime(1.0, now);
+        stopDeck(oldIdx);
+        if (!decks[otherIdx].fadingOut) {
+          stopDeck(otherIdx);
         }
+        targetIdx = oldIdx;
         setError(null);
         setIsLoading(true);
         setCurrentIndex(index);
@@ -1152,10 +1231,12 @@ export function useAudioEngine(
 
       if (playRequestIdRef.current !== reqId) return;
 
-      const targetIdx: 0 | 1 = canOverlap || declickOld ? otherIdx : oldIdx;
       const targetDeck = decks[targetIdx];
       const targetAudio = targetDeck.audio;
       const isHls = isHlsHint || /\.m3u8(\?|$)/i.test(src);
+      clearDeckTimers(targetDeck);
+      targetDeck.fadingOut = false;
+      targetDeck.ownerReqId = reqId;
 
       const applyPlaybackProps = () => {
         targetAudio.preservesPitch = true;
@@ -1165,6 +1246,7 @@ export function useAudioEngine(
 
       const activateAndStart = async () => {
         if (playRequestIdRef.current !== reqId) return;
+        ensureMasterGainAwake();
         if (canOverlap) {
           // Pre-mute incoming deck before play() so there is zero pop
           if (targetDeck.gain && audioCtxRef.current) {
@@ -1190,7 +1272,10 @@ export function useAudioEngine(
 
           await targetAudio.play();
           const ready = await waitForDeckAudioStart(targetAudio, reqId, 1400);
-          if (!ready || playRequestIdRef.current !== reqId) return;
+          if (!ready || playRequestIdRef.current !== reqId) {
+            if (targetDeck.ownerReqId === reqId && !targetDeck.fadingOut) stopDeck(targetIdx);
+            return;
+          }
 
           const oldRemaining =
             Number.isFinite(oldDeck.audio.duration) && oldDeck.audio.duration > 0
@@ -1202,12 +1287,19 @@ export function useAudioEngine(
               : Math.max(0.7, Math.min(cf, 3.0));
           runCrossfade(oldIdx, targetIdx, fadeDur);
         } else {
+          const outgoingIdx: 0 | 1 = targetIdx === 0 ? 1 : 0;
+          const hadOutgoingFade = declickOld || decks[outgoingIdx].fadingOut;
+          if (!(await waitForOutgoingFadeOut(outgoingIdx))) {
+            if (targetDeck.ownerReqId === reqId && !targetDeck.fadingOut) stopDeck(targetIdx);
+            return;
+          }
+          ensureMasterGainAwake();
           if (targetDeck.gain && audioCtxRef.current) {
             const now = audioCtxRef.current.currentTime;
             targetDeck.gain.gain.cancelScheduledValues(now);
-            if (declickOld) {
+            if (hadOutgoingFade) {
               targetDeck.gain.gain.setValueAtTime(0.0001, now);
-              targetDeck.gain.gain.linearRampToValueAtTime(1.0, now + 0.06);
+              targetDeck.gain.gain.linearRampToValueAtTime(1.0, now + 0.015);
             } else {
               targetDeck.gain.gain.setValueAtTime(1.0, now);
             }
@@ -1219,10 +1311,10 @@ export function useAudioEngine(
           crossfadeTriggeredRef.current = false;
           setCurrentTrack(enriched);
           trackRef.current = enriched;
-          if (masterFadeGainRef.current && audioCtxRef.current && masterFadeGainRef.current.gain.value < 0.99) {
-            scheduleMasterFade(1.0, 0.30, 0.0, 0.012);
-          }
           await targetAudio.play();
+          if (playRequestIdRef.current !== reqId) {
+            if (targetDeck.ownerReqId === reqId && !targetDeck.fadingOut) stopDeck(targetIdx);
+          }
         }
       };
 
@@ -1340,7 +1432,7 @@ export function useAudioEngine(
         setError(err instanceof Error ? err.message : 'Не удалось воспроизвести трек');
       }
     },
-    [cancelPendingPauseFade, clearDeckTimers, clearPreload, destroyDeckHls, ensureAudioGraph, runCrossfade, scheduleMasterFade, stopDeck, waitForDeckAudioStart]
+    [beginDeckDeclickOut, cancelPendingPauseFade, clearDeckTimers, clearPreload, destroyDeckHls, ensureAudioGraph, runCrossfade, scheduleMasterFade, stopDeck, waitForDeckAudioStart]
   );
 
   const preloadTrackOnStandby = useCallback(
@@ -1354,7 +1446,7 @@ export function useAudioEngine(
         if (preloadInFlightKeyRef.current !== nextTrack.key) return;
         if (standbyIdx === activeDeckIdxRef.current) return;
         const deck = decks[standbyIdx];
-        if (!deck || deck.fadeTimer || deck.fallbackTimer || !deck.audio.paused) return;
+        if (!deck || deck.fadingOut || deck.fadeTimer || deck.fallbackTimer || !deck.audio.paused) return;
         if (!resolved.ok || !resolved.url) {
           preloadInFlightKeyRef.current = null;
           return;
@@ -1448,6 +1540,7 @@ export function useAudioEngine(
     if (audio.paused || pausingRef.current) {
       cancelPendingPauseFade();
       cancelAudioCtxSuspend();
+      masterFadingDownRef.current = false;
       if (ctx && master) {
         if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
         if (audio.paused) {
@@ -1455,14 +1548,14 @@ export function useAudioEngine(
           void audio.play().catch(() => {});
         } else {
           // Resumed mid-fade-out: smoothly reverse back up to 1.0 with zero jump
-          const cur = Math.max(0.0, Math.min(1.0, master.gain.value));
+          const cur = Math.max(0.0, Math.min(1.0, readGain(master, 1.0)));
           const remainingDur = Math.max(0.06, (1 - cur) * RESUME_FADE_SEC);
           scheduleMasterFade(1.0, remainingDur, cur);
         }
       } else {
         void audio.play().catch(() => {});
       }
-      if (ctx && activeDeck.gain && activeDeck.gain.gain.value < 0.99) {
+      if (ctx && activeDeck.gain && readGain(activeDeck.gain, 1.0) < 0.99) {
         const now = ctx.currentTime;
         activeDeck.gain.gain.cancelScheduledValues(now);
         activeDeck.gain.gain.setValueAtTime(1.0, now);
@@ -1477,6 +1570,7 @@ export function useAudioEngine(
       setIsCrossfading(false);
       if (ctx && master) {
         pausingRef.current = true;
+        masterFadingDownRef.current = true;
         setIsPlaying(false);
         scheduleMasterFade(0.0, PAUSE_FADE_SEC);
         pauseFadeTimerRef.current = window.setTimeout(() => {
@@ -1897,7 +1991,7 @@ export function useAudioEngine(
       audio.volume = volumeRef.current;
       audio.muted = mutedRef.current;
       audio.preservesPitch = true;
-      return { audio, hls: null, gain: null, fadeTimer: null, fallbackTimer: null };
+      return { audio, hls: null, gain: null, fadeTimer: null, fallbackTimer: null, fadingOut: false, ownerReqId: -1, fadeDonePromise: null, resolveFadeDone: null };
     };
 
     const decks: [AudioDeck, AudioDeck] = [createDeck(), createDeck()];
@@ -1913,7 +2007,7 @@ export function useAudioEngine(
       const audio = deck.audio;
 
       const onPlay = () => {
-        if (deckIdx !== activeDeckIdxRef.current) return;
+        if (deckIdx !== activeDeckIdxRef.current || deck.fadingOut) return;
         setIsPlaying(true);
         setIsLoading(false);
         reportToMain(trackRef.current, true, audio.currentTime, audio.duration || 0, true);
@@ -1923,14 +2017,14 @@ export function useAudioEngine(
         }
       };
       const onPause = () => {
-        if (deckIdx !== activeDeckIdxRef.current) return;
+        if (deckIdx !== activeDeckIdxRef.current || deck.fadingOut) return;
         setIsPlaying(false);
         reportToMain(trackRef.current, false, audio.currentTime, audio.duration || 0, true);
       };
       let lastTuEmitAt = 0;
       let lastTuDur = -1;
       const onTimeUpdate = () => {
-        if (deckIdx !== activeDeckIdxRef.current) return;
+        if (deckIdx !== activeDeckIdxRef.current || deck.fadingOut) return;
         const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : undefined;
         if (dur !== undefined) {
           durationRef.current = dur;
@@ -1951,19 +2045,19 @@ export function useAudioEngine(
         reportToMain(trackRef.current, !audio.paused, audio.currentTime, audio.duration || 0, false);
       };
       const onWaiting = () => {
-        if (deckIdx !== activeDeckIdxRef.current) return;
+        if (deckIdx !== activeDeckIdxRef.current || deck.fadingOut) return;
         setIsLoading(true);
       };
       const onCanPlay = () => {
-        if (deckIdx !== activeDeckIdxRef.current) return;
+        if (deckIdx !== activeDeckIdxRef.current || deck.fadingOut) return;
         setIsLoading(false);
       };
       const onEnded = () => {
-        if (deckIdx !== activeDeckIdxRef.current) return;
+        if (deckIdx !== activeDeckIdxRef.current || deck.fadingOut) return;
         playNext(true);
       };
       const onError = () => {
-        if (deckIdx !== activeDeckIdxRef.current) return;
+        if (deckIdx !== activeDeckIdxRef.current || deck.fadingOut) return;
         if (deck.hls || !audio.src || !trackRef.current) return;
         const active = trackRef.current;
         const reqId = playRequestIdRef.current;

@@ -204,13 +204,15 @@ export function FocusNowPlaying({
     autoScrollPausedRef.current = false;
     setShowJumpBtn(false);
     setTranslating(false);
+    setHoverInfo(null);
+    setScrubRatio(null);
     if (pauseTimerRef.current !== null) {
       window.clearTimeout(pauseTimerRef.current);
       pauseTimerRef.current = null;
     }
     const cached = translationCacheKey ? translationCache.get(translationCacheKey) : undefined;
     setTranslations(cached ?? null);
-  }, [track?.key, translationCacheKey]);
+  }, [track?.key, translationCacheKey, open]);
 
   // #4 Bilingual lyrics translation (Classic Focus Mode only)
   useEffect(() => {
@@ -341,12 +343,25 @@ export function FocusNowPlaying({
     };
     const onUp = (ev: globalThis.PointerEvent) => {
       const finalRatio = ratioFromClientX(ev.clientX);
+      const rect = seekBarRef.current?.getBoundingClientRect();
+      const inside =
+        Boolean(rect) &&
+        ev.clientX >= rect!.left &&
+        ev.clientX <= rect!.right &&
+        ev.clientY >= rect!.top &&
+        ev.clientY <= rect!.bottom;
+      if (inside && rect) {
+        setHoverInfo({ ratio: finalRatio, x: finalRatio * rect.width });
+      } else {
+        setHoverInfo(null);
+      }
       setScrubRatio(null);
       onSeek(finalRatio);
       cleanup();
     };
     const onCancel = () => {
       setScrubRatio(null);
+      setHoverInfo(null);
       cleanup();
     };
     dragCleanupRef.current = cleanup;
@@ -487,11 +502,14 @@ export function FocusNowPlaying({
               onMouseLeave={() => setHoverInfo(null)}
             >
               <div className="focus-seek-fill" style={{ width: `${progress * 100}%` }} />
-              {hoverInfo && (
-                <span className="seek-tooltip" style={{ left: hoverInfo.x }}>
-                  {fmt(hoverInfo.ratio * duration)}
-                </span>
-              )}
+              {!activeTrack.isRadio && (scrubRatio !== null || hoverInfo !== null) && (() => {
+                const tipRatio = scrubRatio !== null ? scrubRatio : hoverInfo!.ratio;
+                return (
+                  <span className="seek-tooltip" style={{ left: `${tipRatio * 100}%` }}>
+                    {fmt(tipRatio * duration)}
+                  </span>
+                );
+              })()}
             </div>
             <div className="focus-times">
               <span>{activeTrack.isRadio ? 'LIVE' : fmt(scrubRatio !== null ? scrubRatio * duration : currentTime)}</span>

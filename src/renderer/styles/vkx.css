@@ -649,13 +649,37 @@ html, body, #root {
 .captcha-img { width: 130px; height: 50px; border-radius: 6px; background: #fff; object-fit: contain; }
 
 /* Right Drawer (Lyrics & Queue) */
+.np-drawer-slot {
+  width: 0;
+  flex-shrink: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition: width 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: width;
+}
+.np-drawer-slot.open {
+  width: 340px;
+  pointer-events: auto;
+}
 .np-drawer {
   width: 340px;
+  min-width: 340px;
+  height: 100%;
   flex-shrink: 0;
   background: var(--bg-elevated);
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
+}
+.np-drawer-slot .np-drawer {
+  opacity: 0;
+  transform: translateX(28px);
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+  will-change: transform, opacity;
+}
+.np-drawer-slot.open .np-drawer {
+  opacity: 1;
+  transform: translateX(0);
 }
 .np-drawer-head {
   display: flex;
@@ -664,8 +688,21 @@ html, body, #root {
   padding: 12px 14px;
   border-bottom: 1px solid var(--border);
 }
-.np-tabs { display: flex; gap: 6px; }
+.np-tabs { position: relative; display: flex; gap: 4px; }
+.np-tab-indicator {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  pointer-events: none;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), width 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, width;
+}
 .np-tab {
+  position: relative;
+  z-index: 1;
   height: 29px;
   padding: 0 11px;
   border-radius: 8px;
@@ -677,7 +714,29 @@ html, body, #root {
   cursor: pointer;
 }
 .np-tab.active { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
-.np-drawer-body { flex: 1; overflow-y: auto; padding: 14px; }
+.np-tabs.has-indicator .np-tab.active { background: transparent; }
+.np-drawer-body { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 14px; }
+.np-tab-pane.dir-forward {
+  animation: npPaneInRight 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.np-tab-pane.dir-back {
+  animation: npPaneInLeft 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes npPaneInRight {
+  from { opacity: 0; transform: translateX(14px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes npPaneInLeft {
+  from { opacity: 0; transform: translateX(-14px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.vkx-app[data-reduced='true'] .np-drawer-slot,
+.vkx-app[data-reduced='true'] .np-drawer-slot .np-drawer,
+.vkx-app[data-reduced='true'] .np-tab-indicator,
+.vkx-app[data-reduced='true'] .np-tab-pane {
+  transition: none !important;
+  animation: none !important;
+}
 .lyrics-box { display: flex; flex-direction: column; gap: 10px; }
 .lyrics-source { font-size: 11px; color: var(--text-3); margin-bottom: 4px; }
 .lyric-line { font-size: 15px; line-height: 1.5; color: var(--text-2); transition: color 0.15s ease; }
@@ -800,6 +859,7 @@ html, body, #root {
   inset: 0;
   z-index: 90;
   background: #09090d;
+  --bg: #09090d;
   --text: #f4f5f9;
   --text-2: rgba(255, 255, 255, 0.72);
   --text-3: rgba(255, 255, 255, 0.5);
@@ -1380,22 +1440,8 @@ kbd {
 .lyrics-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
-}
-.sync-badge {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-3);
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--input);
-  border: 1px solid var(--border);
-}
-.sync-badge.ok {
-  color: var(--success-text);
-  border-color: rgba(63, 185, 80, 0.35);
-  background: rgba(63, 185, 80, 0.12);
 }
 
 .offset-bar {
@@ -2471,14 +2517,6 @@ kbd {
 }
 
 /* Smooth drawer, modal, popover, toast, context menu entrances */
-.np-drawer {
-  animation: drawerSlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-}
-@keyframes drawerSlideIn {
-  from { opacity: 0; transform: translateX(28px); }
-  to { opacity: 1; transform: translateX(0); }
-}
-
 .modal-backdrop {
   animation: fadeIn 0.16s ease;
 }
@@ -10262,6 +10300,15 @@ kbd {
   color: var(--bg);
   border: none;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+}
+.focus-overlay .seek-tooltip {
+  background: #ffffff;
+  color: #12141a;
+}
+.focus-seek::before {
+  content: '';
+  position: absolute;
+  inset: -7px 0;
 }
 
 /* === Item 9: Smooth Micro-Animations & Shimmer Skeletons === */
