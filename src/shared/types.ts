@@ -295,6 +295,7 @@ export interface VkCatalogBlock {
   id: string;
   title: string;
   subtitle?: string;
+  sectionId?: string;
   dataType: 'audios' | 'playlists' | 'recommended_playlists';
   layout: string;
   tracks: VkTrack[];
@@ -485,6 +486,7 @@ export type AppPage =
   | 'search'
   | 'recoms'
   | 'recoms-settings'
+  | 'catalog-block'
   | 'popular'
   | 'artist'
   | 'history'

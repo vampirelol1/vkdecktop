@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { VkTrack } from '../../shared/types';
-import { IconClose, IconCopy, IconDownload, IconMusic, IconPlay, IconShare, IconTrash } from './Icons';
+import { IconClose, IconCopy, IconDownload, IconPlay, IconShare, IconTrackNote, IconTrash } from './Icons';
 
 export interface PlayLogEntry {
   ts: number;
@@ -403,7 +403,7 @@ export function StatsPage({ stats, playLog = [], onPlayTrack, onSearchArtist, on
                   {entry.track.coverUrl ? (
                     <img className="stats-cover" src={entry.track.coverUrl} alt="" />
                   ) : (
-                    <div className="stats-cover tr-cover-empty"><IconMusic size={14} /></div>
+                    <div className="stats-cover tr-cover-empty"><IconTrackNote size={18} /></div>
                   )}
                   <div className="tr-meta">
                     <div className="tr-title">{entry.track.title}</div>

@@ -845,6 +845,8 @@ pub struct VkCatalogBlock {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subtitle: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section_id: Option<String>,
     pub data_type: String,
     pub layout: String,
     pub tracks: Vec<VkTrack>,

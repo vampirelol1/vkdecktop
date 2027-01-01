@@ -8,7 +8,6 @@ import {
   IconDownload,
   IconMinus,
   IconMore,
-  IconMusic,
   IconPause,
   IconPlay,
   IconPlaylistAdd,
@@ -16,6 +15,7 @@ import {
   IconQueue,
   IconSnippet,
   IconSwap,
+  IconTrackNote,
   IconTrash,
 } from './Icons';
 
@@ -343,7 +343,7 @@ export const TrackList = memo(function TrackList({
                   }
                 />
               ) : (
-                <div className="tr-cover tr-cover-empty"><IconMusic size={17} /></div>
+                <div className="tr-cover tr-cover-empty"><IconTrackNote size={21} /></div>
               )}
               <div className="tr-cover-overlay">
                 {isCurrent && isPlaying ? <IconPause size={15} /> : <IconPlay size={15} />}

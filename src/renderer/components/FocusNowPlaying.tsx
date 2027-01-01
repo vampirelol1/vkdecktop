@@ -13,7 +13,6 @@ import {
   IconDownload,
   IconHeart,
   IconHeartFilled,
-  IconMusic,
   IconMute,
   IconNext,
   IconPause,
@@ -23,6 +22,7 @@ import {
   IconShuffle,
   IconSwap,
   IconThumbDown,
+  IconTrackNote,
   IconVolume,
 } from './Icons';
 
@@ -442,7 +442,7 @@ export function FocusNowPlaying({
                 placeholderSrc={activeTrack.thumbUrl}
                 className="focus-cover"
                 keepPrevious
-                fallback={<div className="focus-cover focus-cover-empty"><IconMusic size={64} /></div>}
+                fallback={<div className="focus-cover focus-cover-empty"><IconTrackNote size={68} /></div>}
               />
             </div>
           </div>
@@ -694,7 +694,7 @@ export function FocusNowPlaying({
                     {t.coverUrl ? (
                       <img className="queue-cover" src={toCachedCoverUrl(t.thumbUrl || t.coverUrl)} alt="" loading="lazy" decoding="async" />
                     ) : (
-                      <div className="queue-cover tr-cover-empty"><IconMusic size={14} /></div>
+                      <div className="queue-cover tr-cover-empty"><IconTrackNote size={18} /></div>
                     )}
                     <div className="tr-meta">
                       <div className="tr-title">{t.title}</div>

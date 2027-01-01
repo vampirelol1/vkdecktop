@@ -1,7 +1,7 @@
 import Hls from 'hls.js';
 import { useEffect, useRef, useState } from 'react';
 import type { VkTrack } from '../../shared/types';
-import { IconCheck, IconClose, IconMusic, IconPause, IconPlay, IconPlus } from './Icons';
+import { IconCheck, IconClose, IconPause, IconPlay, IconPlus, IconTrackNote } from './Icons';
 
 interface Props {
   track: VkTrack | null;
@@ -355,7 +355,7 @@ export function SnippetModal({
               <img className="snippet-cover-img" src={track.coverUrl} alt={track.title} />
             ) : (
               <div className="snippet-cover-fallback">
-                <IconMusic size={48} />
+                <IconTrackNote size={52} />
               </div>
             )}
             <div className={`snippet-cover-overlay ${loading || !isPlaying ? 'visible' : ''}`}>

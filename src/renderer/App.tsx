@@ -88,6 +88,7 @@ import {
   IconSliders,
   IconSnippet,
   IconThumbDown,
+  IconTrackNote,
   IconTrash,
   IconUpload,
   IconVolume,
@@ -179,6 +180,13 @@ function writeCachedMyTracks(ownerId: number | null | undefined, tracks: VkTrack
 
 type DislikedMetaMap = Record<string, { title: string; artist: string }>;
 type SearchTab = 'all' | 'tracks' | 'lyrics' | 'artists' | 'collections';
+type CatalogBlockView = {
+  id: string;
+  title: string;
+  subtitle?: string;
+  sectionId?: string;
+  tracks: VkTrack[];
+};
 type NavSnapshot = {
   page: AppPage;
   playlist: VkPlaylist | null;
@@ -186,6 +194,7 @@ type NavSnapshot = {
   artist: { name: string; id?: string } | null;
   artistSubview: ArtistSubview;
   searchTab: SearchTab;
+  catalogBlock: CatalogBlockView | null;
 };
 
 function formatHoursShort(totalSec: number): string {
@@ -492,6 +501,11 @@ export function App() {
   const [popularOffset, setPopularOffset] = useState(0);
   const [popularHasMore, setPopularHasMore] = useState(false);
   const [popularLoading, setPopularLoading] = useState(false);
+
+  const [activeCatalogBlock, setActiveCatalogBlock] = useState<CatalogBlockView | null>(null);
+  const [catalogBlockLoading, setCatalogBlockLoading] = useState(false);
+  const [catalogBlockFilter, setCatalogBlockFilter] = useState('');
+  const catalogBlockReqRef = useRef(0);
 
   const [downloads, setDownloads] = useState<VkTrack[]>([]);
   const [history, setHistory] = useState<VkTrack[]>(() => readJsonStorage<VkTrack[]>(HISTORY_KEY, []));
@@ -2142,6 +2156,7 @@ export function App() {
       artist: page === 'artist' ? activeArtist : null,
       artistSubview: page === 'artist' ? artistSubview : 'main',
       searchTab: page === 'search' ? searchTab : 'all',
+      catalogBlock: page === 'catalog-block' ? activeCatalogBlock : null,
     };
     const prevSnap = lastNavSnapshotRef.current;
     if (prevSnap && !isNavRestoringRef.current) {
@@ -2152,7 +2167,9 @@ export function App() {
         prevSnap.artist?.name === snap.artist?.name &&
         prevSnap.artist?.id === snap.artist?.id &&
         prevSnap.artistSubview === snap.artistSubview &&
-        prevSnap.searchTab === snap.searchTab;
+        prevSnap.searchTab === snap.searchTab &&
+        prevSnap.catalogBlock?.id === snap.catalogBlock?.id &&
+        prevSnap.catalogBlock?.title === snap.catalogBlock?.title;
       if (!same) {
         navBackRef.current = [...navBackRef.current.slice(-24), prevSnap];
         navForwardRef.current = [];
@@ -2174,12 +2191,13 @@ export function App() {
       activeArtist?.name ||
       activeCustomPlId ||
       prevSnap?.artistSubview !== snap.artistSubview ||
-      prevSnap?.searchTab !== snap.searchTab
+      prevSnap?.searchTab !== snap.searchTab ||
+      prevSnap?.catalogBlock?.id !== snap.catalogBlock?.id
     ) {
       stageRef.current?.scrollTo({ top: 0, behavior: 'auto' });
     }
     setEditingPlId(null);
-  }, [page, activePlaylist, activeArtist, activeCustomPlId, artistSubview, searchTab]);
+  }, [page, activePlaylist, activeArtist, activeCustomPlId, artistSubview, searchTab, activeCatalogBlock]);
 
   useEffect(() => {
     const applySnapshot = (snap: NavSnapshot) => {
@@ -2191,6 +2209,7 @@ export function App() {
       setActiveCustomPlId(snap.page === 'playlists' ? snap.customPlId : null);
       setSearchTab(snap.page === 'search' ? snap.searchTab : 'all');
       setArtistSubview(snap.page === 'artist' ? snap.artistSubview : 'main');
+      setActiveCatalogBlock(snap.page === 'catalog-block' ? snap.catalogBlock : null);
       if (snap.page === 'playlists') {
         setActivePlaylist(snap.playlist);
         if (snap.playlist && activePlaylistRef.current?.key !== snap.playlist.key) {
@@ -2330,6 +2349,73 @@ export function App() {
     }
     window.vkDesktop.startDragging();
   };
+
+  const openCatalogBlock = useCallback(async (blk: { id: string; title: string; subtitle?: string; sectionId?: string; tracks: VkTrack[] }) => {
+    homeScrollTopRef.current = stageRef.current?.scrollTop ?? 0;
+    const reqId = ++catalogBlockReqRef.current;
+    const initialTracks = blk.tracks.filter((t) => !dislikedKeysRef.current.has(t.key));
+    const view: CatalogBlockView = {
+      id: blk.id,
+      title: blk.title,
+      subtitle: blk.subtitle,
+      sectionId: blk.sectionId,
+      tracks: initialTracks,
+    };
+    setCatalogBlockFilter('');
+    setActiveCatalogBlock(view);
+    setPage('catalog-block');
+
+    if (!blk.sectionId) {
+      setCatalogBlockLoading(false);
+      return;
+    }
+
+    setCatalogBlockLoading(true);
+    try {
+      const res = await window.vkDesktop.getCatalog(blk.sectionId);
+      if (catalogBlockReqRef.current !== reqId) return;
+      const merged: VkTrack[] = [];
+      const seen = new Set<string>();
+      for (const b of res.blocks || []) {
+        if (b.dataType !== 'audios') continue;
+        for (const t of b.tracks || []) {
+          if (dislikedKeysRef.current.has(t.key) || seen.has(t.key)) continue;
+          seen.add(t.key);
+          merged.push(t);
+        }
+      }
+      if (merged.length > 0) {
+        setActiveCatalogBlock((prev) =>
+          prev && prev.id === blk.id ? { ...prev, tracks: merged } : prev
+        );
+      }
+    } catch {
+      // Keep preview tracks if section fetch fails
+    } finally {
+      if (catalogBlockReqRef.current === reqId) {
+        setCatalogBlockLoading(false);
+      }
+    }
+  }, []);
+
+  const filteredCatalogBlockTracks = useMemo(() => {
+    const list = activeCatalogBlock?.tracks ?? [];
+    const q = catalogBlockFilter.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (t) => t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q)
+    );
+  }, [activeCatalogBlock, catalogBlockFilter]);
+
+  const catalogBlockHeading = useMemo(() => {
+    if (!activeCatalogBlock) return '';
+    const title = activeCatalogBlock.title.trim();
+    const sub = activeCatalogBlock.subtitle?.trim();
+    if (title.toLowerCase().includes('похоже') && sub) {
+      return `Похоже на ${sub}`;
+    }
+    return title || 'Подборка';
+  }, [activeCatalogBlock]);
 
   const openPlaylist = async (pl: VkPlaylist, append = false) => {
     if (append && playlistLoading) return;
@@ -2655,6 +2741,7 @@ export function App() {
     page === 'search' ||
     page === 'recoms' ||
     page === 'recoms-settings' ||
+    page === 'catalog-block' ||
     page === 'popular' ||
     page === 'artist';
 
@@ -2815,7 +2902,7 @@ export function App() {
                               {t.coverUrl ? (
                                 <img src={t.coverUrl} alt="" />
                               ) : (
-                                <span className="live-search-cover-fb"><IconMusic size={14} /></span>
+                                <span className="live-search-cover-fb"><IconTrackNote size={16} /></span>
                               )}
                               <span className="live-search-track-meta">
                                 <span className="live-search-track-title">{t.title}</span>
@@ -3199,6 +3286,7 @@ export function App() {
                 void openPlaylist(pl, false);
               }}
               onPlayPlaylistNow={(pl) => void playPlaylistNow(pl)}
+              onOpenCatalogBlock={(blk) => void openCatalogBlock(blk)}
               savedPlaylistKeys={savedPlaylistKeys}
               onToggleSavePlaylist={(pl) => void handleToggleSavePlaylist(pl)}
               onSharePlaylist={handleSharePlaylist}
@@ -4237,7 +4325,7 @@ export function App() {
                                 {t.coverUrl ? (
                                   <img className="vk-lyrics-cover" src={t.thumbUrl || t.coverUrl} alt="" loading="lazy" />
                                 ) : (
-                                  <div className="vk-lyrics-cover fallback"><IconMusic size={18} /></div>
+                                  <div className="vk-lyrics-cover fallback"><IconTrackNote size={20} /></div>
                                 )}
                                 <span className="vk-lyrics-play-ov">
                                   {active && engine.state.isPlaying ? <IconPause size={16} /> : <IconPlay size={16} />}
@@ -4301,6 +4389,83 @@ export function App() {
                   )}
                 </>
               )}
+            </div>
+          ) : page === 'catalog-block' && activeCatalogBlock ? (
+            <div className="page catalog-block-page" key={`page-cb-${activeCatalogBlock.id}`}>
+              <div className="catalog-breadcrumb">
+                <button
+                  type="button"
+                  className="catalog-breadcrumb-link"
+                  onClick={() => setPage('home')}
+                >
+                  Главная
+                </button>
+                <span className="catalog-breadcrumb-sep" aria-hidden="true">
+                  <IconChevronRight size={14} />
+                </span>
+                <span className="catalog-breadcrumb-cur">{catalogBlockHeading}</span>
+              </div>
+
+              <div className="catalog-search-bar">
+                <IconSearch size={16} />
+                <input
+                  type="text"
+                  placeholder="Поиск музыки"
+                  value={catalogBlockFilter}
+                  onChange={(e) => setCatalogBlockFilter(e.target.value)}
+                />
+                {catalogBlockFilter && (
+                  <button
+                    type="button"
+                    className="catalog-search-clear"
+                    title="Очистить"
+                    onClick={() => setCatalogBlockFilter('')}
+                  >
+                    <IconClose size={14} />
+                  </button>
+                )}
+              </div>
+
+              <div className="catalog-block-actions">
+                <button
+                  type="button"
+                  className="catalog-shuffle-btn"
+                  disabled={filteredCatalogBlockTracks.length === 0}
+                  onClick={() => shuffleTracks(filteredCatalogBlockTracks)}
+                >
+                  <IconShuffle size={17} />
+                  <span>Перемешать все</span>
+                </button>
+                {catalogBlockLoading && <span className="spinner spinner-xs" aria-label="Загрузка" />}
+                {!catalogBlockLoading && filteredCatalogBlockTracks.length > 0 && (
+                  <span className="catalog-block-count">{filteredCatalogBlockTracks.length} треков</span>
+                )}
+              </div>
+
+              <TrackList
+                tracks={filteredCatalogBlockTracks}
+                currentKey={engine.state.currentTrack?.key ?? null}
+                isPlaying={engine.state.isPlaying}
+                markReplaced={markReplaced}
+                libraryKeys={myTrackKeys}
+                isTrackInLibrary={checkInLibrary}
+                downloadingKeys={downloadingKeys}
+                onPlay={playTracks}
+                onOverride={setOverrideTarget}
+                onOpenSnippet={setSnippetTrack}
+                onDownload={(t) => void handleDownload(t)}
+                onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
+                customPlaylists={customPlaylists}
+                editableVkPlaylists={editableVkPlaylists}
+                onBulkAddToQueue={handleBulkAddToQueue}
+                onBulkDownload={(ts) => void handleBatchDownload(ts)}
+                onBulkAddOrDelete={(ts, m) => void handleBulkAddOrDelete(ts, m)}
+                onBulkAddToCustomPlaylist={handleBulkAddToCustomPlaylist}
+                onBulkAddToVkPlaylist={(pl, ts) => void handleBulkAddToVkPlaylist(pl, ts)}
+                onArtistClick={handleArtistClick}
+                onContextMenu={(t, x, y) => openContextMenu(t, x, y, 'external')}
+                mode="external"
+              />
             </div>
           ) : page === 'recoms' ? (
             <div className="page" key="page-recoms">
@@ -5229,7 +5394,7 @@ export function App() {
               src={engine.state.currentTrack?.thumbUrl || engine.state.currentTrack?.coverUrl}
               className="pb-cover"
               keepPrevious
-              fallback={<div className="pb-cover tr-cover-empty"><IconMusic size={18} /></div>}
+              fallback={<div className="pb-cover tr-cover-empty"><IconTrackNote size={22} /></div>}
             />
             <span className="pb-cover-expand" aria-hidden="true">
               <IconMaximize size={15} />

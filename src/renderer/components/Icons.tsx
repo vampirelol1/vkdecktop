@@ -22,6 +22,26 @@ export const IconMusic = ({ size = 18 }: IconProps) => (
   </svg>
 );
 
+export const IconTrackNote = ({ size = 20, className }: IconProps) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={1.85}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="M9.5 17.5V6.2c0-.7.5-1.3 1.2-1.4l7.8-1.4c.8-.15 1.5.45 1.5 1.25V15.5" />
+    <path d="M9.5 9.6 20 7.7" />
+    <ellipse cx="6.75" cy="17.75" rx="2.75" ry="2.15" transform="rotate(-14 6.75 17.75)" />
+    <ellipse cx="17.25" cy="15.75" rx="2.75" ry="2.15" transform="rotate(-14 17.25 15.75)" />
+  </svg>
+);
+
 export const IconPlaylists = ({ size = 18 }: IconProps) => (
   <svg {...p(size)}>
     <path d="M4 6h16M4 12h10M4 18h7" />

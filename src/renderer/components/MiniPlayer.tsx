@@ -9,11 +9,11 @@ import {
   IconHeart,
   IconHeartFilled,
   IconMaximize,
-  IconMusic,
   IconNext,
   IconPause,
   IconPlay,
   IconPrev,
+  IconTrackNote,
 } from './Icons';
 
 interface Props {
@@ -111,7 +111,7 @@ export function MiniPlayer({
               src={track?.thumbUrl || track?.coverUrl}
               className="mini-cover"
               keepPrevious
-              fallback={<div className="mini-cover tr-cover-empty"><IconMusic size={22} /></div>}
+              fallback={<div className="mini-cover tr-cover-empty"><IconTrackNote size={24} /></div>}
             />
           </div>
 

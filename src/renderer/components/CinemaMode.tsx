@@ -24,7 +24,6 @@ import {
   IconClose,
   IconHeart,
   IconHeartFilled,
-  IconMusic,
   IconMute,
   IconNext,
   IconPause,
@@ -33,6 +32,7 @@ import {
   IconRepeat,
   IconShuffle,
   IconThumbDown,
+  IconTrackNote,
   IconVolume,
 } from './Icons';
 
@@ -857,7 +857,7 @@ export function CinemaMode({
               {qt.coverUrl ? (
                 <img className="cinema-q-cover" src={toCachedCoverUrl(qt.thumbUrl || qt.coverUrl)} alt="" decoding="async" />
               ) : (
-                <div className="cinema-q-cover fallback"><IconMusic size={15} /></div>
+                <div className="cinema-q-cover fallback"><IconTrackNote size={18} /></div>
               )}
               <div className="cinema-q-meta">
                 <div className="cinema-q-title">{qt.title}</div>
@@ -891,7 +891,7 @@ export function CinemaMode({
             src={track.thumbUrl || track.coverUrl}
             className="cinema-pill-cover"
             keepPrevious
-            fallback={<div className="cinema-pill-cover fallback"><IconMusic size={16} /></div>}
+            fallback={<div className="cinema-pill-cover fallback"><IconTrackNote size={18} /></div>}
           />
           <div className="cinema-pill-meta">
             <div className="cinema-pill-title">{track.title}</div>

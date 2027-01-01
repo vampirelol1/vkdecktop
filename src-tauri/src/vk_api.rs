@@ -1822,12 +1822,20 @@ impl VkApiClient {
         // 3. Genre wave
         else if let Some(ref g) = genre {
             handled_primary = true;
-            if g == "phonk" {
+            let search_query = match g.as_str() {
+                "phonk" => Some("phonk фонк"),
+                "folk" => Some("folk фолк"),
+                "funk" => Some("funk фанк"),
+                "ambient" => Some("ambient эмбиент"),
+                "punk" => Some("punk панк"),
+                _ => None,
+            };
+            if let Some(q) = search_query {
                 match self
                     .call_method(
                         "audio.search",
                         &[
-                            ("q", "phonk фонк".into()),
+                            ("q", q.into()),
                             ("sort", "2".into()),
                             ("count", "60".into()),
                         ],
@@ -3760,6 +3768,31 @@ impl VkApiClient {
         let mut blocks_out = Vec::new();
         let mut pending_title = String::new();
         let mut pending_subtitle: Option<String> = None;
+        let mut pending_section_id: Option<String> = None;
+
+        let extract_open_section_id = |blk_val: &Value| -> Option<String> {
+            for field in ["actions", "buttons"] {
+                if let Some(arr) = blk_val.get(field).and_then(|v| v.as_array()) {
+                    for act in arr {
+                        let is_open = act
+                            .get("action")
+                            .and_then(|x| x.get("type"))
+                            .and_then(|v| v.as_str())
+                            == Some("open_section");
+                        if is_open {
+                            if let Some(sid) = act
+                                .get("section_id")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                            {
+                                return Some(sid.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        };
 
         for blk in raw_blocks {
             let dtype = blk.get("data_type").and_then(|v| v.as_str()).unwrap_or("");
@@ -3783,9 +3816,13 @@ impl VkApiClient {
                     .and_then(|v| v.as_str())
                     .map(|s| s.replace('\u{00a0}', " ").trim().to_string())
                     .filter(|s| !s.is_empty());
+                let sec_id = extract_open_section_id(blk);
                 if !t.is_empty() {
                     pending_title = t;
                     pending_subtitle = sub;
+                    pending_section_id = sec_id;
+                } else if sec_id.is_some() {
+                    pending_section_id = sec_id;
                 }
                 continue;
             }
@@ -3813,10 +3850,14 @@ impl VkApiClient {
                     }
                 }
                 if !tracks.is_empty() {
+                    let sec_id = pending_section_id
+                        .take()
+                        .or_else(|| extract_open_section_id(blk));
                     blocks_out.push(VkCatalogBlock {
                         id: blk_id,
                         title: std::mem::take(&mut pending_title),
                         subtitle: pending_subtitle.take(),
+                        section_id: sec_id,
                         data_type: "audios".to_string(),
                         layout,
                         tracks,
@@ -3841,6 +3882,7 @@ impl VkApiClient {
                         id: blk_id,
                         title: std::mem::take(&mut pending_title),
                         subtitle: pending_subtitle.take(),
+                        section_id: pending_section_id.take(),
                         data_type: "playlists".to_string(),
                         layout,
                         tracks: Vec::new(),
@@ -3913,6 +3955,7 @@ impl VkApiClient {
                         id: blk_id,
                         title: std::mem::take(&mut pending_title),
                         subtitle: pending_subtitle.take(),
+                        section_id: pending_section_id.take(),
                         data_type: "recommended_playlists".to_string(),
                         layout,
                         tracks: Vec::new(),
@@ -3964,6 +4007,7 @@ impl VkApiClient {
                         id: blk_id,
                         title: std::mem::take(&mut pending_title),
                         subtitle: pending_subtitle.take(),
+                        section_id: pending_section_id.take(),
                         data_type: "playlists".to_string(),
                         layout: "podcast_cards".to_string(),
                         tracks: Vec::new(),
@@ -4009,6 +4053,7 @@ impl VkApiClient {
                             std::mem::take(&mut pending_title)
                         },
                         subtitle: pending_subtitle.take(),
+                        section_id: pending_section_id.take(),
                         data_type: "playlists".to_string(),
                         layout: "podcast_cards".to_string(),
                         tracks: Vec::new(),
@@ -4037,6 +4082,7 @@ impl VkApiClient {
                             std::mem::take(&mut pending_title)
                         },
                         subtitle: pending_subtitle.take(),
+                        section_id: pending_section_id.take(),
                         data_type: "audios".to_string(),
                         layout: "podcast_episodes".to_string(),
                         tracks: eps,
@@ -4063,6 +4109,7 @@ impl VkApiClient {
                             std::mem::take(&mut pending_title)
                         },
                         subtitle: pending_subtitle.take(),
+                        section_id: pending_section_id.take(),
                         data_type: "playlists".to_string(),
                         layout: "audiobooks".to_string(),
                         tracks: Vec::new(),
@@ -4092,6 +4139,7 @@ impl VkApiClient {
                             std::mem::take(&mut pending_title)
                         },
                         subtitle: pending_subtitle.take(),
+                        section_id: pending_section_id.take(),
                         data_type: "audios".to_string(),
                         layout: "radio_stations".to_string(),
                         tracks: stations,

@@ -12,7 +12,7 @@ import {
   IconCopy,
   IconHeart,
   IconHeartFilled,
-  IconMusic,
+  IconTrackNote,
   IconTrash,
   IconUser,
 } from './Icons';
@@ -309,7 +309,7 @@ export function NowPlayingDrawer({
                     placeholderSrc={currentTrack.thumbUrl}
                     className="np-now-cover"
                     keepPrevious
-                    fallback={<div className="np-now-cover tr-cover-empty"><IconMusic size={48} /></div>}
+                    fallback={<div className="np-now-cover tr-cover-empty"><IconTrackNote size={52} /></div>}
                   />
                 </div>
 
@@ -370,7 +370,7 @@ export function NowPlayingDrawer({
                     {currentTrack.album.coverUrl ? (
                       <img className="np-album-cover" src={toCachedCoverUrl(currentTrack.album.coverUrl)} alt="" loading="lazy" decoding="async" />
                     ) : (
-                      <div className="np-album-cover fallback"><IconMusic size={16} /></div>
+                      <div className="np-album-cover fallback"><IconTrackNote size={18} /></div>
                     )}
                     <div className="np-artist-info">
                       <div className="np-artist-name">{currentTrack.album.title}</div>
@@ -396,7 +396,7 @@ export function NowPlayingDrawer({
                     {nextTrack.coverUrl ? (
                       <img className="np-album-cover" src={toCachedCoverUrl(nextTrack.thumbUrl || nextTrack.coverUrl)} alt="" loading="lazy" decoding="async" />
                     ) : (
-                      <div className="np-album-cover fallback"><IconMusic size={16} /></div>
+                      <div className="np-album-cover fallback"><IconTrackNote size={18} /></div>
                     )}
                     <div className="np-artist-info">
                       <div className="np-artist-name">{nextTrack.title}</div>
@@ -513,7 +513,7 @@ export function NowPlayingDrawer({
                 {t.coverUrl ? (
                   <img className="queue-cover" src={toCachedCoverUrl(t.thumbUrl || t.coverUrl)} alt="" loading="lazy" decoding="async" />
                 ) : (
-                  <div className="queue-cover tr-cover-empty"><IconMusic size={14} /></div>
+                  <div className="queue-cover tr-cover-empty"><IconTrackNote size={18} /></div>
                 )}
                 <div className="tr-meta">
                   <div className="tr-title">{t.title}</div>

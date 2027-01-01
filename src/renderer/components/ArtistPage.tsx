@@ -19,7 +19,7 @@ import {
   IconHeart,
   IconHeartFilled,
   IconMore,
-  IconMusic,
+  IconTrackNote,
   IconPause,
   IconPlay,
   IconPlaylists,
@@ -840,7 +840,7 @@ export function ArtistPage({
                                 <img className="artist-pop-cover" src={t.thumbUrl || t.coverUrl} alt="" loading="lazy" decoding="async" />
                               ) : (
                                 <div className="artist-pop-cover fallback">
-                                  <IconMusic size={16} />
+                                  <IconTrackNote size={20} />
                                 </div>
                               )}
                               <div className="artist-pop-overlay">

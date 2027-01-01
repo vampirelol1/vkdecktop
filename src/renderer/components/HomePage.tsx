@@ -27,6 +27,7 @@ import {
   IconRefresh,
   IconSliders,
   IconThumbDown,
+  IconTrackNote,
 } from './Icons';
 import { ArtistLinks } from './ArtistLinks';
 import { toCachedCoverUrl } from '../utils/coverCache';
@@ -34,6 +35,19 @@ import { PlaylistCoverOverlay } from './PlaylistCoverOverlay';
 import { SmoothCover } from './SmoothCover';
 import type { ListeningStats } from './StatsPage';
 import { describeMixSettings } from './WaveSettingsModal';
+import genreBlueBg from '../assets/vk-cards/genre-blue.jpg';
+import moodHolidayBg from '../assets/vk-cards/mood-holiday.jpg';
+import moodPartyBg from '../assets/vk-cards/mood-party.jpg';
+import moodHappyBg from '../assets/vk-cards/mood-happy.jpg';
+import moodActiveBg from '../assets/vk-cards/mood-active.jpg';
+import moodSadBg from '../assets/vk-cards/mood-sad.jpg';
+import moodCalmBg from '../assets/vk-cards/mood-calm.jpg';
+import moodWorkoutBg from '../assets/vk-cards/mood-workout.jpg';
+import moodMorningBg from '../assets/vk-cards/mood-morning.jpg';
+import moodLoveBg from '../assets/vk-cards/mood-love.jpg';
+import moodWorkBg from '../assets/vk-cards/mood-work.jpg';
+import moodSleepBg from '../assets/vk-cards/mood-sleep.jpg';
+import moodEveningBg from '../assets/vk-cards/mood-evening.jpg';
 
 type HomeTab = 'main' | 'overview' | 'books' | 'radio';
 
@@ -104,6 +118,7 @@ interface Props {
   onNavigate: (page: AppPage) => void;
   onOpenPlaylist: (pl: VkPlaylist) => void;
   onPlayPlaylistNow: (pl: VkPlaylist) => void;
+  onOpenCatalogBlock: (block: VkCatalogBlock) => void;
   savedPlaylistKeys?: Set<string>;
   onToggleSavePlaylist?: (pl: VkPlaylist) => void;
   onSharePlaylist?: (pl: VkPlaylist) => void;
@@ -120,15 +135,17 @@ interface Props {
 
 const GENRE_CARDS: Array<{ slug: string; title: string }> = [
   { slug: 'pop', title: 'Поп' },
-  { slug: 'rock', title: 'Рок' },
-  { slug: 'indie', title: 'Инди' },
   { slug: 'hiphop', title: 'Хип-хоп' },
+  { slug: 'rock', title: 'Рок' },
   { slug: 'electronic', title: 'Электроника' },
+  { slug: 'indie', title: 'Инди' },
   { slug: 'metal', title: 'Метал' },
-  { slug: 'rap', title: 'Рэп' },
-  { slug: 'dance', title: 'Танцевальная' },
+  { slug: 'folk', title: 'Фолк' },
+  { slug: 'phonk', title: 'Фонк' },
   { slug: 'jazz', title: 'Джаз' },
-  { slug: 'classical', title: 'Классика' },
+  { slug: 'funk', title: 'Фанк' },
+  { slug: 'ambient', title: 'Эмбиент' },
+  { slug: 'punk', title: 'Панк' },
 ];
 
 const artistAvatarCache = new Map<string, string>();
@@ -137,58 +154,24 @@ const MOOD_CARDS: Array<{
   id: string;
   title: string;
   gradient: string;
-  glyph: 'snow' | 'balloon' | 'sun' | 'flame' | 'drop' | 'wave' | 'dumbbell' | 'coffee' | 'heart' | 'briefcase' | 'moon' | 'spark';
+  bgImg: string;
   vibe?: string;
   lang?: string;
   waveMood?: WaveConfig['mood'];
 }> = [
-  { id: 'holiday', title: 'Новый год', gradient: 'linear-gradient(120deg, #4b8ff8 0%, #6cb8ff 100%)', glyph: 'snow', waveMood: 'holiday' },
-  { id: 'party', title: 'Вечеринка', gradient: 'linear-gradient(120deg, #ec44a4 0%, #ff7ec7 100%)', glyph: 'balloon', waveMood: 'party' },
-  { id: 'happy', title: 'Радостно', gradient: 'linear-gradient(120deg, #f5b93a 0%, #ffd96a 100%)', glyph: 'sun', vibe: 'happy' },
-  { id: 'active', title: 'Активно', gradient: 'linear-gradient(120deg, #f26d21 0%, #ff9d42 100%)', glyph: 'flame', vibe: 'active' },
-  { id: 'sad', title: 'Грустно', gradient: 'linear-gradient(120deg, #0b8cf6 0%, #3ab5ff 100%)', glyph: 'drop', vibe: 'sad' },
-  { id: 'calm', title: 'Спокойно', gradient: 'linear-gradient(120deg, #a875e6 0%, #cc9eff 100%)', glyph: 'wave', vibe: 'calm' },
-  { id: 'workout', title: 'Тренировка', gradient: 'linear-gradient(120deg, #e52d36 0%, #ff5a60 100%)', glyph: 'dumbbell', vibe: 'active' },
-  { id: 'morning', title: 'Утро', gradient: 'linear-gradient(120deg, #f28c5c 0%, #ffb488 100%)', glyph: 'coffee', vibe: 'happy' },
-  { id: 'love', title: 'Любовь', gradient: 'linear-gradient(120deg, #f26ea9 0%, #ffa0ca 100%)', glyph: 'heart', vibe: 'love' },
-  { id: 'work', title: 'Работа', gradient: 'linear-gradient(120deg, #4b74f5 0%, #7a9cff 100%)', glyph: 'briefcase', vibe: 'calm' },
-  { id: 'sleep', title: 'Сон', gradient: 'linear-gradient(120deg, #0e4a87 0%, #1d6ab3 100%)', glyph: 'moon', vibe: 'calm' },
-  { id: 'evening', title: 'Вечер', gradient: 'linear-gradient(120deg, #744ce6 0%, #9b77ff 100%)', glyph: 'spark', vibe: 'calm' },
+  { id: 'holiday', title: 'Новый год', gradient: 'linear-gradient(120deg, #4b8ff8 0%, #6cb8ff 100%)', bgImg: moodHolidayBg, waveMood: 'holiday' },
+  { id: 'party', title: 'Вечеринка', gradient: 'linear-gradient(120deg, #ec44a4 0%, #ff7ec7 100%)', bgImg: moodPartyBg, waveMood: 'party' },
+  { id: 'happy', title: 'Радостно', gradient: 'linear-gradient(120deg, #f5b93a 0%, #ffd96a 100%)', bgImg: moodHappyBg, vibe: 'happy' },
+  { id: 'active', title: 'Активно', gradient: 'linear-gradient(120deg, #f26d21 0%, #ff9d42 100%)', bgImg: moodActiveBg, vibe: 'active' },
+  { id: 'sad', title: 'Грустно', gradient: 'linear-gradient(120deg, #0b8cf6 0%, #3ab5ff 100%)', bgImg: moodSadBg, vibe: 'sad' },
+  { id: 'calm', title: 'Спокойно', gradient: 'linear-gradient(120deg, #a875e6 0%, #cc9eff 100%)', bgImg: moodCalmBg, vibe: 'calm' },
+  { id: 'workout', title: 'Тренировка', gradient: 'linear-gradient(120deg, #e52d36 0%, #ff5a60 100%)', bgImg: moodWorkoutBg, vibe: 'active' },
+  { id: 'morning', title: 'Утро', gradient: 'linear-gradient(120deg, #f28c5c 0%, #ffb488 100%)', bgImg: moodMorningBg, vibe: 'happy' },
+  { id: 'love', title: 'Любовь', gradient: 'linear-gradient(120deg, #f26ea9 0%, #ffa0ca 100%)', bgImg: moodLoveBg, vibe: 'love' },
+  { id: 'work', title: 'Работа', gradient: 'linear-gradient(120deg, #4b74f5 0%, #7a9cff 100%)', bgImg: moodWorkBg, vibe: 'calm' },
+  { id: 'sleep', title: 'Сон', gradient: 'linear-gradient(120deg, #0e4a87 0%, #1d6ab3 100%)', bgImg: moodSleepBg, vibe: 'calm' },
+  { id: 'evening', title: 'Вечер', gradient: 'linear-gradient(120deg, #744ce6 0%, #9b77ff 100%)', bgImg: moodEveningBg, vibe: 'calm' },
 ];
-
-function MoodGlyph({ kind }: { kind: (typeof MOOD_CARDS)[number]['glyph'] }) {
-  const props = {
-    viewBox: '0 0 64 64',
-    className: 'vk-mood-art',
-    'aria-hidden': true as const,
-  };
-  switch (kind) {
-    case 'snow':
-      return <svg {...props}><g fill="rgba(255,255,255,0.28)"><circle cx="32" cy="32" r="24" /><path d="M32 8v48M8 32h48M16 16l32 32M48 16L16 48" stroke="rgba(255,255,255,0.6)" strokeWidth="6" strokeLinecap="round" /></g></svg>;
-    case 'balloon':
-      return <svg {...props}><ellipse cx="34" cy="28" rx="18" ry="22" fill="rgba(255,255,255,0.34)" /><path d="M34 50c-3 6 4 9 1 13" stroke="rgba(255,255,255,0.5)" strokeWidth="3" fill="none" strokeLinecap="round" /></svg>;
-    case 'sun':
-      return <svg {...props}><circle cx="34" cy="34" r="16" fill="rgba(255,140,0,0.45)" /><path d="M34 8v10M34 50v10M8 34h10M50 34h10M16 16l7 7M45 45l7 7M52 16l-7 7M23 45l-7 7" stroke="rgba(255,120,0,0.5)" strokeWidth="6" strokeLinecap="round" /></svg>;
-    case 'flame':
-      return <svg {...props}><path d="M34 6c8 12 18 19 18 32a18 18 0 0 1-36 0c0-8 5-14 9-19 0 5 3 8 6 9-1-8 1-16 3-22z" fill="rgba(200,50,10,0.42)" /></svg>;
-    case 'drop':
-      return <svg {...props}><path d="M34 8c12 16 18 24 18 34a18 18 0 0 1-36 0c0-10 6-18 18-34z" fill="rgba(0,45,180,0.4)" /></svg>;
-    case 'wave':
-      return <svg {...props}><path d="M8 36c6-18 14-18 20 0s14 18 20 0 8-12 12-10" stroke="rgba(255,255,255,0.4)" strokeWidth="10" fill="none" strokeLinecap="round" /></svg>;
-    case 'dumbbell':
-      return <svg {...props}><g fill="rgba(120,0,10,0.42)"><rect x="10" y="20" width="10" height="24" rx="4" /><rect x="44" y="20" width="10" height="24" rx="4" /><rect x="20" y="28" width="24" height="8" rx="3" /></g></svg>;
-    case 'coffee':
-      return <svg {...props}><rect x="14" y="22" width="30" height="28" rx="10" fill="rgba(200,70,0,0.36)" /><path d="M44 27h4a7 7 0 0 1 0 14h-4" stroke="rgba(200,70,0,0.4)" strokeWidth="5" fill="none" /></svg>;
-    case 'heart':
-      return <svg {...props}><path d="M32 54C16 42 8 33 8 22a13 13 0 0 1 24-7 13 13 0 0 1 24 7c0 11-8 20-24 32z" fill="rgba(255,255,255,0.36)" /></svg>;
-    case 'briefcase':
-      return <svg {...props}><rect x="10" y="22" width="44" height="30" rx="8" fill="rgba(255,255,255,0.3)" /><rect x="22" y="12" width="20" height="12" rx="4" stroke="rgba(255,255,255,0.42)" strokeWidth="5" fill="none" /></svg>;
-    case 'moon':
-      return <svg {...props}><path d="M42 12a22 22 0 1 0 10 38 18 18 0 0 1-10-38z" fill="rgba(140,210,255,0.4)" /></svg>;
-    default:
-      return <svg {...props}><path d="M32 8l6 18 18 6-18 6-6 18-6-18-18-6 18-6 6-18z" fill="rgba(255,255,255,0.32)" /></svg>;
-  }
-}
 
 function SmartCarousel({
   children,
@@ -279,10 +262,12 @@ function TiltedCollage({
   tracks,
   gradient,
   fallbackIcon,
+  latestOnLeft = false,
 }: {
   tracks: VkTrack[];
   gradient: string;
   fallbackIcon?: React.ReactNode;
+  latestOnLeft?: boolean;
 }) {
   const covers = tracks
     .map((t) => t.thumbUrl || t.coverUrl)
@@ -290,13 +275,17 @@ function TiltedCollage({
     .filter((u, idx, arr) => arr.indexOf(u) === idx)
     .slice(0, 3);
 
+  const leftSrc = latestOnLeft ? covers[0] : covers[1];
+  const centerSrc = latestOnLeft ? covers[1] : covers[0];
+  const rightSrc = covers[2];
+
   return (
     <div className="vk-sq-art" style={{ background: gradient }}>
       {covers.length >= 3 ? (
         <div className="vk-sq-tilt-wrap three">
-          <SmoothCover className="vk-sq-tilt t-left" src={covers[1]} keepPrevious fallback={null} />
-          <SmoothCover className="vk-sq-tilt t-center" src={covers[0]} keepPrevious fallback={null} />
-          <SmoothCover className="vk-sq-tilt t-right" src={covers[2]} keepPrevious fallback={null} />
+          <SmoothCover className="vk-sq-tilt t-left" src={leftSrc} keepPrevious fallback={null} />
+          <SmoothCover className="vk-sq-tilt t-center" src={centerSrc} keepPrevious fallback={null} />
+          <SmoothCover className="vk-sq-tilt t-right" src={rightSrc} keepPrevious fallback={null} />
         </div>
       ) : covers.length === 2 ? (
         <div className="vk-sq-tilt-wrap">
@@ -346,6 +335,7 @@ export const HomePage = memo(function HomePage({
   onNavigate,
   onOpenPlaylist,
   onPlayPlaylistNow,
+  onOpenCatalogBlock,
   savedPlaylistKeys,
   onToggleSavePlaylist,
   onSharePlaylist,
@@ -396,8 +386,6 @@ export const HomePage = memo(function HomePage({
       return next;
     });
   }, []);
-  const algoCarouselRef = useRef<HTMLDivElement | null>(null);
-
   const setHomeTab = useCallback((next: HomeTab) => {
     const order: HomeTab[] = ['main', 'overview', 'books', 'radio'];
     setHomeTabState((prev) => {
@@ -506,23 +494,6 @@ export const HomePage = memo(function HomePage({
   const blocks = activeCatalog?.blocks ?? [];
   const mainCatalog = catalogByTab.main;
   const submixes = mainCatalog?.submixes ?? [];
-
-  // Smooth horizontal wheel scroll on "Собрано алгоритмами" carousel (non-passive listener)
-  useEffect(() => {
-    const el = algoCarouselRef.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-      if (el.scrollWidth <= el.clientWidth + 2) return;
-      const atStart = el.scrollLeft <= 0 && e.deltaY < 0;
-      const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 1 && e.deltaY > 0;
-      if (atStart || atEnd) return;
-      e.preventDefault();
-      el.scrollLeft += e.deltaY * 1.15;
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [homeTab, blocks.length]);
 
   const isAnyMixActive = Boolean(activeMixSettings || activeSubmixKey);
   const isHeroPlaying = Boolean(isAnyMixActive && isPlaying);
@@ -636,7 +607,7 @@ export const HomePage = memo(function HomePage({
           {t.coverUrl ? (
             <img src={toCachedCoverUrl(t.thumbUrl || t.coverUrl)} alt="" loading="lazy" decoding="async" />
           ) : (
-            <div className="tr-cover-empty"><IconMusic size={15} /></div>
+            <div className="tr-cover-empty"><IconTrackNote size={21} /></div>
           )}
           <span className="similar-cover-play">
             {isCur && isPlaying ? <IconPause size={14} /> : <IconPlay size={14} />}
@@ -735,28 +706,35 @@ export const HomePage = memo(function HomePage({
   };
 
   const renderGenresBlock = () => (
-    <section className="home-block" key="vk-genres-section">
+    <section className="home-block vk-moods-panel vk-genres-panel" key="vk-genres-section">
       <div className="home-block-head">
         <h2>Жанры</h2>
       </div>
-      <div className="genre-grid">
-        {GENRE_CARDS.map((g) => {
-          const isAct = activeSubmixKey === `wave_preset:${g.slug}`;
-          return (
-            <button
-              key={g.slug}
-              className={`genre-pill-card vk-blue-pill ${isAct ? 'active' : ''}`}
-              disabled={waveLoading}
-              onClick={() =>
-                onStartWavePreset({ mood: 'any', familiarity: 'any', language: 'any', genre: g.slug, label: g.title }, `Жанр: ${g.title}`)
-              }
-            >
-              <IconPlay size={14} />
-              <span>{g.title}</span>
-            </button>
-          );
-        })}
-      </div>
+      <SmartCarousel className="vk-moods-carousel" step={500}>
+        <div className="vk-moods-2row">
+          {GENRE_CARDS.map((g) => {
+            const isAct = activeSubmixKey === `wave_preset:${g.slug}`;
+            return (
+              <button
+                key={g.slug}
+                type="button"
+                className={`vk-mood-card vk-genre-card ${isAct ? 'active' : ''}`}
+                style={{ background: 'linear-gradient(120deg, #1b96ff 0%, #52b7ff 100%)' }}
+                disabled={waveLoading}
+                onClick={() =>
+                  onStartWavePreset({ mood: 'any', familiarity: 'any', language: 'any', genre: g.slug, label: g.title }, `Жанр: ${g.title}`)
+                }
+              >
+                <img className="vk-mood-bg-img" src={genreBlueBg} alt="" aria-hidden="true" draggable={false} />
+                <span className="vk-mood-title">{g.title}</span>
+                <span className="vk-mood-play" aria-hidden="true">
+                  <IconPlay size={14} />
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </SmartCarousel>
     </section>
   );
 
@@ -787,8 +765,8 @@ export const HomePage = memo(function HomePage({
                 }
               }}
             >
+              <img className="vk-mood-bg-img" src={m.bgImg} alt="" aria-hidden="true" draggable={false} />
               <span className="vk-mood-title">{m.title}</span>
-              <MoodGlyph kind={m.glyph} />
               <span className="vk-mood-play" aria-hidden="true">
                 <IconPlay size={14} />
               </span>
@@ -904,7 +882,7 @@ export const HomePage = memo(function HomePage({
                 <IconChevronRight size={14} />
               </button>
             </div>
-            <SmartCarousel scrollRef={algoCarouselRef} step={460}>
+            <SmartCarousel step={460}>
               {blk.playlists.map((pl) => {
                 const bgColor = pl.mainColor || '#0077ff';
                 const isPlPlaying = playingPlaylistKey === pl.key && isPlaying;
@@ -1184,8 +1162,8 @@ export const HomePage = memo(function HomePage({
               {visibleTracks.length > 0 && (
                 <button
                   className="home-round-btn"
-                  title="Слушать всё"
-                  onClick={() => onPlayList(visibleTracks, 0)}
+                  title="Посмотреть все"
+                  onClick={() => onOpenCatalogBlock({ ...blk, tracks: visibleTracks })}
                 >
                   <IconChevronRight size={15} />
                 </button>
@@ -1530,6 +1508,7 @@ export const HomePage = memo(function HomePage({
               >
                 <TiltedCollage
                   tracks={history}
+                  latestOnLeft
                   gradient="linear-gradient(135deg, #67e8f9 0%, #0ea5e9 100%)"
                 />
                 <div className="vk-sq-title">Недавнее</div>
