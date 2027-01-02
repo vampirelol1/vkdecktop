@@ -168,6 +168,9 @@ impl SettingsStore {
         if let Some(v) = patch.capsule_dark {
             guard.capsule_dark = v;
         }
+        if let Some(v) = patch.garland {
+            guard.garland = v;
+        }
         if let Some(v) = patch.auto_theme_mode {
             guard.auto_theme_mode = match v.as_str() {
                 "system" => "system".to_string(),

@@ -163,6 +163,8 @@ export function FocusNowPlaying({
     return () => window.clearTimeout(t);
   }, [open, mounted]);
   const activeLineRef = useRef<HTMLParagraphElement | null>(null);
+  const activeQueueItemRef = useRef<HTMLDivElement | null>(null);
+  const wasQueueTabRef = useRef(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const seekBarRef = useRef<HTMLDivElement | null>(null);
   const autoScrollPausedRef = useRef(false);
@@ -189,6 +191,24 @@ export function FocusNowPlaying({
       scrollActiveLine('smooth');
     }
   }, [open, rightTab, activeLine]);
+
+  useEffect(() => {
+    const inQueue = open && rightTab === 'queue';
+    if (!inQueue) {
+      wasQueueTabRef.current = false;
+      return;
+    }
+    const justOpened = !wasQueueTabRef.current;
+    wasQueueTabRef.current = true;
+    const raf = window.requestAnimationFrame(() => {
+      const box = scrollContainerRef.current;
+      const item = activeQueueItemRef.current;
+      if (!box || !item) return;
+      const targetTop = Math.max(0, box.scrollTop + (item.getBoundingClientRect().top - box.getBoundingClientRect().top));
+      box.scrollTo({ top: targetTop, behavior: justOpened ? 'auto' : 'smooth' });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, rightTab, currentIndex, queue.length]);
 
   const sourceLines = lyrics
     ? isSynced
@@ -293,6 +313,7 @@ export function FocusNowPlaying({
         muted={muted}
         palette={palette}
         cinemaBeatGlow={cinemaBeatGlow}
+        markReplaced={markReplaced}
         onLayoutChange={onFocusLayoutChange}
         getAnalyser={getAnalyser}
         onClose={onClose}
@@ -459,7 +480,9 @@ export function FocusNowPlaying({
           <div className="focus-meta track-swap-fade" key={`meta-${activeTrack.key}`}>
             <div className="focus-title-row">
               <h2>{activeTrack.title}</h2>
-              {markReplaced && activeTrack.isReplaced && <span className="replaced-pill">⇄ FckCensor</span>}
+              {markReplaced && activeTrack.isReplaced && (
+                <span className="replaced-pill" title="Подменён FckCensor VK">⇄</span>
+              )}
               {!activeTrack.isRadio && !activeTrack.localPath && (
                 <>
                   <button
@@ -572,7 +595,7 @@ export function FocusNowPlaying({
                 Текст песни
               </button>
               <button className={`np-tab ${rightTab === 'queue' ? 'active' : ''}`} onClick={() => setRightTab('queue')}>
-                Очередь ({queue.length})
+                Очередь
               </button>
             </div>
             {rightTab === 'lyrics' && lyrics && (isSynced || (lyrics.lines && lyrics.lines.length > 0)) && (
@@ -666,6 +689,7 @@ export function FocusNowPlaying({
                 {queue.map((t, i) => (
                   <div
                     key={`${t.key}-fq-${i}`}
+                    ref={i === currentIndex ? activeQueueItemRef : undefined}
                     draggable
                     onDragStart={() => setDragIdx(i)}
                     onDragOver={(e) => {

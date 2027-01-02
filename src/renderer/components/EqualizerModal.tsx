@@ -5,6 +5,8 @@ import { IconClose, IconSliders } from './Icons';
 interface Props {
   open: boolean;
   eq: EqSettings;
+  normalizeVolume: boolean;
+  onToggleNormalizeVolume: () => void;
   onChange: (next: EqSettings) => void;
   onClose: () => void;
 }
@@ -16,6 +18,8 @@ function formatBand(hz: number): string {
 export function EqualizerModal({
   open,
   eq,
+  normalizeVolume,
+  onToggleNormalizeVolume,
   onChange,
   onClose,
 }: Props) {
@@ -149,6 +153,14 @@ export function EqualizerModal({
         </div>
 
         <div className="modal-actions">
+          <button
+            type="button"
+            className={`btn eq-norm-btn ${normalizeVolume ? 'active' : ''}`}
+            title="Выравнивает тихие и слишком громкие треки"
+            onClick={onToggleNormalizeVolume}
+          >
+            Нормализация громкости{normalizeVolume ? ' • Вкл' : ''}
+          </button>
           <button
             className="btn"
             onClick={() => {

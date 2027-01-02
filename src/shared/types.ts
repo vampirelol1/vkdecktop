@@ -53,6 +53,7 @@ export interface AppSettings {
   autoCheckUpdates: boolean;
   playerBarStyle?: PlayerBarStyle;
   capsuleDark?: boolean;
+  garland?: boolean;
   autoThemeMode?: AutoThemeMode;
   autoThemeLight?: string;
   autoThemeDark?: string;
@@ -162,6 +163,7 @@ export interface VkTrack {
   thumbUrl?: string;
   date?: number;
   year?: number;
+  genreId?: number;
   url: string;
   accessKey?: string;
   lyricsId?: number;
@@ -255,6 +257,13 @@ export interface PinnedPlaylistItem {
   customId?: string;
 }
 
+export interface VkAlbumGenreQuery {
+  key: string;
+  ownerId: number;
+  albumId: number;
+  accessKey?: string;
+}
+
 export interface VkPlaylist {
   key: string;
   ownerId: number;
@@ -273,6 +282,7 @@ export interface VkPlaylist {
   isExplicit?: boolean;
   plays?: number;
   isFollowing?: boolean;
+  genres?: string[];
 }
 
 export interface VkCatalogSectionMeta {
@@ -560,6 +570,8 @@ export interface ShellApi {
   getMiniAppUrl: (appId: number, hash?: string) => Promise<VkMiniAppUrlResult>;
   searchCollections: (query: string, offset?: number) => Promise<VkSearchCollectionsResult>;
   openExternalUrl: (url: string) => Promise<void>;
+  openInAppWebview?: (url: string, title?: string) => Promise<void>;
+  resolveAlbumGenres?: (albums: VkAlbumGenreQuery[]) => Promise<Record<string, string[]>>;
   getSimilarTracks: (targetAudioKey: string) => Promise<VkSectionResult>;
   getWaveTracks: (config: WaveConfig, excludeKeys?: string[]) => Promise<VkSectionResult>;
   getCatalog: (sectionId?: string) => Promise<VkCatalogResult>;

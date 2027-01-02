@@ -165,6 +165,11 @@ export async function initPlatformBridge(): Promise<void> {
     openExternalUrl: async (url: string) => {
       await invoke('open_external_url', { url });
     },
+    openInAppWebview: async (url: string, title?: string) => {
+      await invoke('open_in_app_webview', { url, title });
+    },
+    resolveAlbumGenres: (albums) =>
+      invoke('vk_resolve_album_genres', { albums }),
     getSimilarTracks: (targetAudioKey: string) =>
       invoke('vk_similar_tracks', { targetAudioKey }),
     getWaveTracks: (config: WaveConfig, excludeKeys: string[] = []) =>

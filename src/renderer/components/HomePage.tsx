@@ -33,6 +33,7 @@ import { ArtistLinks } from './ArtistLinks';
 import { toCachedCoverUrl } from '../utils/coverCache';
 import { PlaylistCoverOverlay } from './PlaylistCoverOverlay';
 import { SmoothCover } from './SmoothCover';
+import { VkMixCanvas } from './VkMixCanvas';
 import type { ListeningStats } from './StatsPage';
 import { describeMixSettings } from './WaveSettingsModal';
 import genreBlueBg from '../assets/vk-cards/genre-blue.jpg';
@@ -108,6 +109,8 @@ interface Props {
   currentTrack: VkTrack | null;
   isPlaying: boolean;
   markReplaced: boolean;
+  getAnalyser?: () => AnalyserNode | null;
+  reducedEffects?: boolean;
   onStartMix: (settings: Record<string, string[]>, customLabel?: string) => void;
   onStartSubmix: (submix: VkCatalogSubmix) => void;
   onStartWavePreset: (cfg: WaveConfig, label: string) => void;
@@ -173,7 +176,7 @@ const MOOD_CARDS: Array<{
   { id: 'evening', title: 'Вечер', gradient: 'linear-gradient(120deg, #744ce6 0%, #9b77ff 100%)', bgImg: moodEveningBg, vibe: 'calm' },
 ];
 
-function SmartCarousel({
+export function SmartCarousel({
   children,
   scrollRef: externalRef,
   className = '',
@@ -258,7 +261,7 @@ function onCardKey(fn: () => void) {
   };
 }
 
-function TiltedCollage({
+export function TiltedCollage({
   tracks,
   gradient,
   fallbackIcon,
@@ -325,6 +328,8 @@ export const HomePage = memo(function HomePage({
   currentTrack,
   isPlaying,
   markReplaced,
+  getAnalyser,
+  reducedEffects,
   onStartMix,
   onStartSubmix,
   onStartWavePreset,
@@ -356,7 +361,6 @@ export const HomePage = memo(function HomePage({
   const [catalogByTab, setCatalogByTab] = useState<Record<HomeTab, VkCatalogResult | null>>(initialCache.byTab);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [expandFriends, setExpandFriends] = useState(false);
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const tabBtnRefs = useRef<Partial<Record<HomeTab, HTMLButtonElement | null>>>({});
   const [thumbStyle, setThumbStyle] = useState<{ left: number; width: number; ready: boolean }>({
@@ -992,7 +996,7 @@ export const HomePage = memo(function HomePage({
 
     // 3. "Слушайте друг друга" + "Микс по артистам" right after (matching screenshot #4)
     if (blk.dataType === 'recommended_playlists') {
-      const visibleFriends = expandFriends ? blk.recommendedPlaylists : blk.recommendedPlaylists.slice(0, 3);
+      const visibleFriends = blk.recommendedPlaylists.slice(0, 3);
       return (
         <Fragment key={`${blk.id}-${idx}`}>
           <section className="home-block">
@@ -1001,6 +1005,13 @@ export const HomePage = memo(function HomePage({
                 <div className="vk-only-label">ТОЛЬКО В VK МУЗЫКЕ</div>
                 <h2>{heading}</h2>
               </div>
+              <button
+                className="home-round-btn"
+                title="Посмотреть все"
+                onClick={() => onOpenCatalogBlock(blk)}
+              >
+                <IconChevronRight size={15} />
+              </button>
             </div>
             <div className="vk-friend-grid">
               {visibleFriends.map((rp) => {
@@ -1055,12 +1066,6 @@ export const HomePage = memo(function HomePage({
                 );
               })}
             </div>
-            {blk.recommendedPlaylists.length > 3 && (
-              <button className="home-center-link" onClick={() => setExpandFriends((v) => !v)}>
-                <span>{expandFriends ? 'Свернуть' : 'Показать больше'}</span>
-                <IconChevronRight size={14} />
-              </button>
-            )}
           </section>
           {homeTab === 'main' && renderArtistMixBlock()}
         </Fragment>
@@ -1225,6 +1230,13 @@ export const HomePage = memo(function HomePage({
               <h2>{heading}</h2>
               {blk.subtitle && <p className="home-block-sub">{blk.subtitle}</p>}
             </div>
+            <button
+              className="home-round-btn"
+              title="Посмотреть все"
+              onClick={() => onOpenCatalogBlock(blk)}
+            >
+              <IconChevronRight size={15} />
+            </button>
           </div>
           <div className="podcast-v-grid">
             {blk.playlists.slice(0, 6).map((pl) => (
@@ -1252,7 +1264,7 @@ export const HomePage = memo(function HomePage({
       );
     }
 
-    // 6. Standard editorial playlists / new albums (matching screenshot #5)
+    // 6. Standard editorial playlists / new albums (single horizontal row + "Посмотреть все")
     if (blk.dataType === 'playlists') {
       return (
         <section className="home-block" key={`${blk.id}-${idx}`}>
@@ -1261,14 +1273,21 @@ export const HomePage = memo(function HomePage({
               <h2>{heading}</h2>
               {blk.subtitle && <p className="home-block-sub">{blk.subtitle}</p>}
             </div>
+            <button
+              className="home-round-btn"
+              title="Посмотреть все"
+              onClick={() => onOpenCatalogBlock(blk)}
+            >
+              <IconChevronRight size={15} />
+            </button>
           </div>
-          <div className="vk-ed-grid">
-            {blk.playlists.slice(0, 10).map((pl) => {
+          <SmartCarousel className="vk-ed-carousel" step={480}>
+            {blk.playlists.map((pl) => {
               const isPlPlaying = playingPlaylistKey === pl.key && isPlaying;
               return (
                 <div
                   key={pl.key}
-                  className={`pl-card vk-pl-card shine-card ${isPlPlaying ? 'is-playing' : ''}`}
+                  className={`pl-card vk-pl-card vk-ed-carousel-card shine-card ${isPlPlaying ? 'is-playing' : ''}`}
                   role="button"
                   tabIndex={0}
                   onKeyDown={onCardKey(() => onOpenPlaylist(pl))}
@@ -1294,7 +1313,7 @@ export const HomePage = memo(function HomePage({
                 </div>
               );
             })}
-          </div>
+          </SmartCarousel>
         </section>
       );
     }
@@ -1380,43 +1399,47 @@ export const HomePage = memo(function HomePage({
       <div key={homeTab} className={`home-sections home-tab-pane dir-${tabDir}`}>
         {homeTab === 'main' && (
           <>
-            {/* 1. Centered VK Mix Hero Banner (matching screenshot #1) */}
+            {/* 1. Centered VK Mix Hero Banner with official VK Lottie animation */}
             <section className={`vk-hero-center ${isHeroPlaying ? 'playing' : ''}`}>
-              <div className="wave-hero-bg" aria-hidden="true">
-                <span className="wave-blob b1" />
-                <span className="wave-blob b2" />
-                <span className="wave-blob b3" />
-              </div>
+              <VkMixCanvas
+                isPlaying={isHeroPlaying}
+                getAnalyser={getAnalyser}
+                reducedEffects={reducedEffects}
+              />
               <div className="vk-hero-inner">
+                <button
+                  type="button"
+                  className={`vk-mix-play-circle ${waveLoading ? 'is-loading' : isHeroPlaying ? 'is-playing' : 'is-paused'}`}
+                  disabled={waveLoading}
+                  title={isHeroPlaying ? 'Пауза' : 'Слушать VK Микс'}
+                  aria-label={isHeroPlaying ? 'Пауза' : 'Слушать VK Микс'}
+                  onClick={handleHeroPlay}
+                >
+                  {waveLoading ? (
+                    <svg className="vk-mix-spinner" viewBox="0 0 28 28" aria-hidden="true">
+                      <circle cx="14" cy="14" r="10.5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeDasharray="48 22" />
+                    </svg>
+                  ) : isHeroPlaying ? (
+                    <IconPause size={22} />
+                  ) : (
+                    <IconPlay size={22} />
+                  )}
+                </button>
+
                 <h1 className="vk-hero-title">
                   {activeSubmixTitle ? activeSubmixTitle : 'Слушать VK Микс'}
                 </h1>
                 <p className="vk-hero-sub">Музыкальные рекомендации для вас</p>
 
-                <div className="vk-hero-actions">
-                  <button
-                    className="wave-play-btn"
-                    disabled={waveLoading}
-                    onClick={handleHeroPlay}
-                  >
-                    {waveLoading ? (
-                      <span className="spinner spinner-sm" />
-                    ) : isHeroPlaying ? (
-                      <IconPause size={18} />
-                    ) : (
-                      <IconPlay size={18} />
-                    )}
-                    <span>{isHeroPlaying ? 'Пауза' : 'Слушать'}</span>
-                  </button>
-                  <button
-                    className="vk-hero-cfg-icon"
-                    onClick={onOpenWaveModal}
-                    title="Настроить VK Микс"
-                    aria-label="Настроить VK Микс"
-                  >
-                    <IconSliders size={18} />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="vk-mix-tune-pill"
+                  onClick={onOpenWaveModal}
+                  title="Настроить VK Микс"
+                >
+                  <IconSliders size={15} />
+                  <span>Настроить</span>
+                </button>
 
                 {activeChips.length > 0 && (
                   <div className="wave-active-chips center">

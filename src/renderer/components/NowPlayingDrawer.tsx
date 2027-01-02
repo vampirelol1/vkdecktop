@@ -76,6 +76,9 @@ export function NowPlayingDrawer({
   onClose,
 }: Props) {
   const activeLineRef = useRef<HTMLParagraphElement | null>(null);
+  const activeQueueItemRef = useRef<HTMLDivElement | null>(null);
+  const queueToolbarRef = useRef<HTMLDivElement | null>(null);
+  const wasQueueTabRef = useRef(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const autoScrollPausedRef = useRef(false);
   const pauseTimerRef = useRef<number | null>(null);
@@ -211,6 +214,28 @@ export function NowPlayingDrawer({
   }, [openTab, activeLine]);
 
   useEffect(() => {
+    const inQueue = openTab === 'queue' && mounted;
+    if (!inQueue) {
+      wasQueueTabRef.current = false;
+      return;
+    }
+    const justOpened = !wasQueueTabRef.current;
+    wasQueueTabRef.current = true;
+    const raf = window.requestAnimationFrame(() => {
+      const box = scrollContainerRef.current;
+      const item = activeQueueItemRef.current;
+      if (!box || !item) return;
+      const toolbarOffset = queueToolbarRef.current ? queueToolbarRef.current.offsetHeight + 8 : 0;
+      const targetTop = Math.max(
+        0,
+        box.scrollTop + (item.getBoundingClientRect().top - box.getBoundingClientRect().top) - toolbarOffset
+      );
+      box.scrollTo({ top: targetTop, behavior: justOpened ? 'auto' : 'smooth' });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [openTab, mounted, currentIndex, queue.length]);
+
+  useEffect(() => {
     autoScrollPausedRef.current = false;
     setShowJumpBtn(false);
     if (pauseTimerRef.current !== null) {
@@ -282,7 +307,7 @@ export function NowPlayingDrawer({
               className={`np-tab ${activeTab === 'queue' ? 'active' : ''}`}
               onClick={() => onTabChange('queue')}
             >
-              Очередь ({queue.length})
+              Очередь
             </button>
           </div>
           <button className="icon-btn" onClick={onClose}>
@@ -467,7 +492,7 @@ export function NowPlayingDrawer({
           <div className="empty-state">Очередь пуста</div>
         ) : (
           <div className="queue-list">
-            <div className="queue-toolbar">
+            <div className="queue-toolbar" ref={queueToolbarRef}>
               <button
                 type="button"
                 className={`autoplay-pill ${autoplaySimilar ? 'active' : ''}`}
@@ -485,6 +510,7 @@ export function NowPlayingDrawer({
             {queue.map((t, i) => (
               <div
                 key={`${t.key}-q-${i}`}
+                ref={i === currentIndex ? activeQueueItemRef : undefined}
                 draggable
                 onDragStart={() => setDragIdx(i)}
                 onDragOver={(e) => {

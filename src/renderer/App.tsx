@@ -34,6 +34,7 @@ import type {
   VkLyricsResult,
   VkMixCategory,
   VkPlaylist,
+  VkCatalogRecommendedPlaylist,
   VkTrack,
   WaveConfig,
 } from '../shared/types';
@@ -42,15 +43,17 @@ import { ArtistPage, type ArtistSubview } from './components/ArtistPage';
 import { AudioVisualizer } from './components/AudioVisualizer';
 import { EqualizerModal } from './components/EqualizerModal';
 import { FocusNowPlaying } from './components/FocusNowPlaying';
-import { HomePage } from './components/HomePage';
+import { HomePage, SmartCarousel, TiltedCollage } from './components/HomePage';
 import {
   M3Button,
   M3ListGroup,
   M3SectionHeader,
+  M3SegmentedButtons,
   M3SwitchBanner,
   M3SwitchRow,
 } from './components/M3Controls';
-import { SettingsPage } from './components/SettingsPage';
+import { SettingsPage, type SettingsCategory } from './components/SettingsPage';
+import { VkGarland } from './components/VkGarland';
 import {
   IconBarChart,
   IconChevronLeft,
@@ -92,7 +95,6 @@ import {
   IconTrash,
   IconUpload,
   IconVolume,
-  IconWand,
 } from './components/Icons';
 import { LoginScreen } from './components/LoginScreen';
 import { MiniPlayer } from './components/MiniPlayer';
@@ -110,7 +112,7 @@ import { TrackList } from './components/TrackList';
 import { TooltipLayer } from './components/TooltipLayer';
 import { WaveSettingsModal, describeMixSettings } from './components/WaveSettingsModal';
 import { useAudioEngine } from './player/useAudioEngine';
-import { extractCoverAccent, extractCoverPalette } from './utils/coverColor';
+import { extractCoverPalette } from './utils/coverColor';
 import { prefetchQueueCovers, preloadCover } from './utils/coverCache';
 import { buildLibraryIndex, findLibraryMatch, isTrackInLibrary } from './utils/libraryMatch';
 import { getAlternateLayoutQuery } from './utils/layoutFix';
@@ -149,6 +151,31 @@ const CUSTOM_PLAYLISTS_KEY = 'vkx_custom_playlists';
 const DISLIKED_KEY = 'vexa_disliked_tracks';
 const DISLIKED_META_KEY = 'vexa_disliked_meta';
 const MY_TRACKS_CACHE_KEY = 'vexa_my_tracks_cache_v1';
+const ALBUM_GENRES_CACHE_KEY = 'vexa_album_genres_v2';
+
+function readCachedAlbumGenres(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(ALBUM_GENRES_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    return parsed as Record<string, string[]>;
+  } catch {
+    return {};
+  }
+}
+
+function writeCachedAlbumGenres(map: Record<string, string[]>): void {
+  try {
+    localStorage.setItem(ALBUM_GENRES_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function primaryArtistKey(artist: string): string {
+  return (artist || '').split(/\s*(?:,|&|feat\.?|ft\.?|×)\s*/i)[0]?.trim().toLowerCase() ?? '';
+}
 
 function readCachedMyTracks(ownerId?: number | null): VkTrack[] {
   try {
@@ -185,7 +212,11 @@ type CatalogBlockView = {
   title: string;
   subtitle?: string;
   sectionId?: string;
+  dataType: 'audios' | 'playlists' | 'recommended_playlists';
+  layout?: string;
   tracks: VkTrack[];
+  playlists: VkPlaylist[];
+  recommendedPlaylists: VkCatalogRecommendedPlaylist[];
 };
 type NavSnapshot = {
   page: AppPage;
@@ -353,8 +384,18 @@ export function App() {
       // Ignore storage errors
     }
   }, [activeMixSession]);
-  const [dynamicAccentHex, setDynamicAccentHex] = useState<string | null>(null);
   const [coverPalette, setCoverPalette] = useState<[string, string, string, string] | null>(null);
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>('root');
+  const [myQuickChip, setMyQuickChip] = useState<string>('all');
+  const [albumGenresMap, setAlbumGenresMap] = useState<Record<string, string[]>>(() => readCachedAlbumGenres());
+  const albumGenresMapRef = useRef<Record<string, string[]>>(albumGenresMap);
+  albumGenresMapRef.current = albumGenresMap;
+  const albumGenresInFlightRef = useRef(false);
+  const albumGenresAttemptedRef = useRef<Set<string>>(new Set());
+  const genresResolvedCountRef = useRef(0);
+  const mixServedKeysRef = useRef<Set<string>>(new Set());
+  const autoplayPrefetchInFlightRef = useRef(false);
+  const autoplayPrefetchSeedRef = useRef('');
   const [snippetTrack, setSnippetTrack] = useState<VkTrack | null>(null);
   const [liveSearchOpen, setLiveSearchOpen] = useState(false);
   const [liveSearchLoading, setLiveSearchLoading] = useState(false);
@@ -423,7 +464,10 @@ export function App() {
 
   // Misc UI polish states
   const [showCustomCss, setShowCustomCss] = useState(false);
-  const [volTipVisible, setVolTipVisible] = useState(false);
+  const [volHover, setVolHover] = useState<{ ratio: number; pct: number } | null>(null);
+  const [volDragging, setVolDragging] = useState(false);
+  const [volWheelTip, setVolWheelTip] = useState(false);
+  const volSliderRef = useRef<HTMLInputElement | null>(null);
   const volTipTimerRef = useRef<number | null>(null);
   const [playlistFilterText, setPlaylistFilterText] = useState('');
   const [playlistSortMode, setPlaylistSortMode] = useState<SortMode>('default');
@@ -701,19 +745,26 @@ export function App() {
   const handleAutoWave = useCallback(async (lastTrack: VkTrack): Promise<VkTrack[]> => {
     const curMix = activeMixRef.current;
     const disliked = dislikedKeysRef.current;
-    const excludeKeys = [
-      ...engineQueueKeysRef.current.slice(-80),
+    const excludeSet = new Set<string>([
+      ...engineQueueKeysRef.current.slice(-100),
+      ...Array.from(mixServedKeysRef.current).slice(-220),
+      ...history.slice(0, 60).map((t) => t.key),
       ...Array.from(disliked).slice(-120),
-    ];
+    ]);
+    const excludeKeys = Array.from(excludeSet).slice(-260);
     if (curMix) {
       const res = curMix.waveConfig
         ? await window.vkDesktop.getWaveTracks(curMix.waveConfig, excludeKeys)
-        : await window.vkDesktop.getStreamMixAudios(curMix.settings, 8, {
+        : await window.vkDesktop.getStreamMixAudios(curMix.settings, 10, {
             mixId: curMix.mixId,
             entityId: curMix.entityId,
             excludeKeys,
           });
-      const fresh = res.tracks.filter((t) => !disliked.has(t.key));
+      const fresh = res.tracks.filter((t) => !disliked.has(t.key) && !excludeSet.has(t.key));
+      fresh.forEach((t) => mixServedKeysRef.current.add(t.key));
+      if (mixServedKeysRef.current.size > 350) {
+        mixServedKeysRef.current = new Set(Array.from(mixServedKeysRef.current).slice(-260));
+      }
       return fresh;
     }
     // #1 Autoplay similar tracks when queue ends (Spotify/Apple Music style)
@@ -725,19 +776,19 @@ export function App() {
     ) {
       return [];
     }
-    const excludeSet = new Set(excludeKeys);
     excludeSet.add(lastTrack.key);
     let res = await window.vkDesktop.getSimilarTracks(lastTrack.key);
     let fresh = res.tracks.filter((t) => !excludeSet.has(t.key) && !disliked.has(t.key)).slice(0, 15);
     if (fresh.length === 0) {
-      res = await window.vkDesktop.getRecommendations(0);
+      res = await window.vkDesktop.getRecommendations(Math.floor(Math.random() * 60));
       fresh = res.tracks.filter((t) => !excludeSet.has(t.key) && !disliked.has(t.key)).slice(0, 15);
     }
     if (fresh.length > 0) {
+      fresh.forEach((t) => mixServedKeysRef.current.add(t.key));
       pushToast(`∞ Автопродолжение: +${fresh.length} похожих треков`, 'info');
     }
     return fresh;
-  }, [pushToast]);
+  }, [history, pushToast]);
 
   const currentEq: EqSettings = settings?.equalizer ?? DEFAULT_SETTINGS.equalizer;
   const visualizerEnabled = settings?.visualizer !== false;
@@ -770,10 +821,14 @@ export function App() {
     const reqId = waveReqIdRef.current;
     const curIdx = engine.state.currentIndex;
     const mixKey = `${activeMixSession.mixId}:${activeMixSession.entityId || ''}:${activeMixSession.title || ''}`;
-    const excludeKeys = [
-      ...engine.state.queue.map((t) => t.key).slice(-80),
-      ...Array.from(dislikedKeysRef.current).slice(-120),
-    ];
+    const excludeKeys = Array.from(
+      new Set([
+        ...engine.state.queue.map((t) => t.key).slice(-100),
+        ...Array.from(mixServedKeysRef.current).slice(-220),
+        ...history.slice(0, 60).map((t) => t.key),
+        ...Array.from(dislikedKeysRef.current).slice(-120),
+      ])
+    ).slice(-260);
     mixTopUpInFlightRef.current = true;
     const fetchPromise = activeMixSession.waveConfig
       ? window.vkDesktop.getWaveTracks(activeMixSession.waveConfig, excludeKeys)
@@ -789,6 +844,7 @@ export function App() {
         if (waveReqIdRef.current !== reqId || curKey !== mixKey) return;
         const fresh = res.tracks.filter((t) => !dislikedKeysRef.current.has(t.key));
         if (fresh.length > 0) {
+          fresh.forEach((t) => mixServedKeysRef.current.add(t.key));
           mixTopUpBlockedAtIdxRef.current = -1;
           engine.appendToQueue(fresh);
         } else {
@@ -804,9 +860,48 @@ export function App() {
   }, [
     activeMixSession,
     auth.authenticated,
+    history,
     engine.state.queue.length,
     engine.state.currentIndex,
     engine.appendToQueue,
+  ]);
+
+  // Proactive autoplay similar prefetch before reaching the final track
+  useEffect(() => {
+    if (activeMixSession || !auth.authenticated) return;
+    if (settings?.autoplaySimilar === false) return;
+    if (engine.state.repeat === 'all' || engine.state.repeat === 'one') return;
+    const queue = engine.state.queue;
+    if (queue.length === 0 || queue.length >= 120) return;
+    const remaining = queue.length - 1 - engine.state.currentIndex;
+    if (remaining > 2) return;
+    const lastTrack = queue[queue.length - 1];
+    if (!lastTrack || lastTrack.isRadio || lastTrack.localPath) return;
+    const seed = `${lastTrack.key}:${queue.length}`;
+    if (autoplayPrefetchInFlightRef.current || autoplayPrefetchSeedRef.current === seed) return;
+    autoplayPrefetchInFlightRef.current = true;
+    autoplayPrefetchSeedRef.current = seed;
+    void handleAutoWave(lastTrack)
+      .then((fresh) => {
+        if (fresh.length > 0) {
+          engine.appendToQueue(fresh);
+        }
+      })
+      .catch(() => {
+        // Ignore transient prefetch failure
+      })
+      .finally(() => {
+        autoplayPrefetchInFlightRef.current = false;
+      });
+  }, [
+    activeMixSession,
+    auth.authenticated,
+    settings?.autoplaySimilar,
+    engine.state.repeat,
+    engine.state.queue,
+    engine.state.currentIndex,
+    engine.appendToQueue,
+    handleAutoWave,
   ]);
 
   // Initial load & listeners
@@ -867,8 +962,7 @@ export function App() {
       'data-theme-variant',
       settings.activeTheme === 'vkx-paper' ? 'paper' : ''
     );
-    const effectiveAccent =
-      settings.dynamicAccent !== false && dynamicAccentHex ? dynamicAccentHex : settings.accentColor || '#3f8ae0';
+    const effectiveAccent = settings.accentColor || '#3f8ae0';
     document.documentElement.style.setProperty('--accent', effectiveAccent);
     let styleEl = document.getElementById('vkx-custom-css') as HTMLStyleElement | null;
     if (!styleEl) {
@@ -878,7 +972,7 @@ export function App() {
     }
     const ext = themes.find((t) => t.id === settings.activeTheme && !t.builtIn);
     styleEl.textContent = [ext?.css || '', settings.customCss || ''].filter(Boolean).join('\n');
-  }, [settings, themes, dynamicAccentHex]);
+  }, [settings, themes]);
 
   // Automatic theme switching (System Windows 11 Light/Dark or Day/Night schedule)
   useEffect(() => {
@@ -931,24 +1025,6 @@ export function App() {
     settings?.activeTheme,
     themes,
   ]);
-
-  // Extract vibrant accent color from lightweight thumbnail (avoid full-res cover download per skip)
-  useEffect(() => {
-    const thumbOrCover = engine.state.currentTrack?.thumbUrl || engine.state.currentTrack?.coverUrl || '';
-    if (!thumbOrCover) {
-      setDynamicAccentHex(null);
-      return;
-    }
-    if (!settings || settings.dynamicAccent === false) {
-      setDynamicAccentHex(null);
-      return;
-    }
-    let cancelled = false;
-    void extractCoverAccent(thumbOrCover).then((hex) => {
-      if (!cancelled && hex) setDynamicAccentHex(hex);
-    });
-    return () => { cancelled = true; };
-  }, [engine.state.currentTrack?.thumbUrl, engine.state.currentTrack?.coverUrl, settings?.dynamicAccent]);
 
   // Extract 4-color gradient mesh palette only when fullscreen player is open
   useEffect(() => {
@@ -1466,8 +1542,159 @@ export function App() {
     [dislikedKeys, dislikedMeta]
   );
 
+  useEffect(() => {
+    if (page !== 'my' || myTracks.length === 0 || !window.vkDesktop.resolveAlbumGenres) return;
+    if (albumGenresInFlightRef.current) return;
+    if (genresResolvedCountRef.current >= myTracks.length) return;
+
+    const currentMap = albumGenresMapRef.current;
+    const candidates = new Map<
+      string,
+      { key: string; ownerId: number; albumId: number; accessKey?: string; score: number }
+    >();
+    const artistFreq = new Map<string, number>();
+    for (const t of myTracks) {
+      const ak = primaryArtistKey(t.artist);
+      if (ak) artistFreq.set(ak, (artistFreq.get(ak) ?? 0) + 1);
+    }
+    for (const t of myTracks) {
+      const alb = t.album;
+      if (!alb || !alb.ownerId || !alb.id) continue;
+      const key = `${alb.ownerId}_${alb.id}`;
+      if (currentMap[key] || albumGenresAttemptedRef.current.has(key)) continue;
+      const existing = candidates.get(key);
+      const aScore = artistFreq.get(primaryArtistKey(t.artist)) ?? 1;
+      if (existing) {
+        existing.score += 1;
+      } else {
+        candidates.set(key, {
+          key,
+          ownerId: alb.ownerId,
+          albumId: alb.id,
+          accessKey: alb.accessKey || undefined,
+          score: aScore,
+        });
+      }
+    }
+    const batch = [...candidates.values()]
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 100)
+      .map(({ key, ownerId, albumId, accessKey }) => ({ key, ownerId, albumId, accessKey }));
+    genresResolvedCountRef.current = myTracks.length;
+    if (batch.length === 0) return;
+
+    for (const item of batch) albumGenresAttemptedRef.current.add(item.key);
+    albumGenresInFlightRef.current = true;
+    void window.vkDesktop
+      .resolveAlbumGenres(batch)
+      .then((res) => {
+        if (!res || Object.keys(res).length === 0) return;
+        setAlbumGenresMap((prev) => {
+          const next = { ...prev, ...res };
+          writeCachedAlbumGenres(next);
+          return next;
+        });
+      })
+      .catch(() => {
+        // Silently keep whatever genres are already cached
+      })
+      .finally(() => {
+        albumGenresInFlightRef.current = false;
+      });
+  }, [page, myTracks]);
+
+  const genreLookups = useMemo(() => {
+    const artistGenreCounts = new Map<string, Map<string, number>>();
+    for (const t of myTracks) {
+      if (!t.album?.ownerId || !t.album?.id) continue;
+      const gs = albumGenresMap[`${t.album.ownerId}_${t.album.id}`];
+      if (!gs || gs.length === 0) continue;
+      const ak = primaryArtistKey(t.artist);
+      if (!ak) continue;
+      let inner = artistGenreCounts.get(ak);
+      if (!inner) {
+        inner = new Map<string, number>();
+        artistGenreCounts.set(ak, inner);
+      }
+      for (const g of gs) {
+        const trimmed = g.trim();
+        if (!trimmed || trimmed.toLowerCase() === 'другое') continue;
+        inner.set(trimmed, (inner.get(trimmed) ?? 0) + 1);
+      }
+    }
+    const artistFallback = new Map<string, string>();
+    for (const [ak, counts] of artistGenreCounts.entries()) {
+      const top = [...counts.entries()].sort(
+        (a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ru')
+      )[0];
+      if (top) artistFallback.set(ak, top[0]);
+    }
+    return { artistFallback };
+  }, [myTracks, albumGenresMap]);
+
+  const getTrackGenres = useCallback(
+    (t: VkTrack): string[] => {
+      const out: string[] = [];
+      const add = (g: string | undefined) => {
+        if (!g) return;
+        const trimmed = g.trim();
+        if (!trimmed || trimmed.toLowerCase() === 'другое') return;
+        if (!out.some((x) => x.toLowerCase() === trimmed.toLowerCase())) out.push(trimmed);
+      };
+      if (t.album?.ownerId && t.album?.id) {
+        const gs = albumGenresMap[`${t.album.ownerId}_${t.album.id}`];
+        if (gs) gs.forEach(add);
+      }
+      if (out.length === 0) {
+        add(genreLookups.artistFallback.get(primaryArtistKey(t.artist)));
+      }
+      return out;
+    },
+    [albumGenresMap, genreLookups]
+  );
+
+  const myQuickChips = useMemo(() => {
+    const chips: Array<{ id: string; label: string }> = [{ id: 'all', label: 'Все' }];
+    if (myTracks.some((t) => t.isReplaced)) {
+      chips.push({ id: 'replaced', label: '⇄ Подменённые' });
+    }
+    const genreCounts = new Map<string, number>();
+    for (const t of myTracks) {
+      for (const g of getTrackGenres(t)) {
+        genreCounts.set(g, (genreCounts.get(g) ?? 0) + 1);
+      }
+    }
+    const minCount = myTracks.length >= 40 ? 5 : 1;
+    const topGenres = [...genreCounts.entries()]
+      .filter(([, c]) => c >= minCount)
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ru'))
+      .slice(0, 6);
+    for (const [name] of topGenres) {
+      chips.push({ id: `genre:${name}`, label: name });
+    }
+    return chips;
+  }, [myTracks, getTrackGenres]);
+
+  const myAlbumsList = useMemo(
+    () =>
+      playlists.filter(
+        (p) =>
+          p.albumType === 'album' ||
+          p.albumType === 'ep' ||
+          p.albumType === 'main_only' ||
+          p.ownerId < 0
+      ),
+    [playlists]
+  );
+
   const filteredMyTracks = useMemo(() => {
     let list = myTracks;
+    if (myQuickChip === 'replaced') {
+      list = list.filter((t) => t.isReplaced);
+    } else if (myQuickChip.startsWith('genre:')) {
+      const target = myQuickChip.slice(6).toLowerCase();
+      list = list.filter((t) => getTrackGenres(t).some((g) => g.toLowerCase() === target));
+    }
     const q = filterText.trim().toLowerCase();
     if (q) {
       list = list.filter(
@@ -1486,7 +1713,7 @@ export function App() {
       list = [...list].sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
     }
     return list;
-  }, [myTracks, filterText, sortMode]);
+  }, [myTracks, myQuickChip, filterText, sortMode, getTrackGenres]);
 
   const totalDownloadsSize = useMemo(
     () => downloads.reduce((sum, t) => sum + (t.fileSizeBytes || 0), 0),
@@ -1536,12 +1763,20 @@ export function App() {
       setWaveLoading(true);
       try {
         const disliked = dislikedKeysRef.current;
-        const res = await window.vkDesktop.getStreamMixAudios(nextSettings, 8, {
+        const excludeKeys = Array.from(
+          new Set([
+            ...Array.from(mixServedKeysRef.current).slice(-160),
+            ...history.slice(0, 40).map((t) => t.key),
+            ...Array.from(disliked).slice(-120),
+          ])
+        ).slice(-240);
+        const res = await window.vkDesktop.getStreamMixAudios(nextSettings, 12, {
           mixId: 'common',
-          excludeKeys: Array.from(disliked).slice(-150),
+          excludeKeys,
         });
         if (waveReqIdRef.current !== reqId) return;
         const filtered = res.tracks.filter((t) => !disliked.has(t.key));
+        filtered.forEach((t) => mixServedKeysRef.current.add(t.key));
         if (filtered.length === 0) {
           pushToast(res.error || 'Не удалось запустить VK Микс', 'err');
           return;
@@ -1580,9 +1815,17 @@ export function App() {
       setWaveLoading(true);
       try {
         const disliked = dislikedKeysRef.current;
-        const res = await window.vkDesktop.getWaveTracks(cfg, Array.from(disliked).slice(-150));
+        const excludeKeys = Array.from(
+          new Set([
+            ...Array.from(mixServedKeysRef.current).slice(-160),
+            ...history.slice(0, 40).map((t) => t.key),
+            ...Array.from(disliked).slice(-120),
+          ])
+        ).slice(-240);
+        const res = await window.vkDesktop.getWaveTracks(cfg, excludeKeys);
         if (waveReqIdRef.current !== reqId) return;
         const filtered = res.tracks.filter((t) => !disliked.has(t.key));
+        filtered.forEach((t) => mixServedKeysRef.current.add(t.key));
         if (filtered.length === 0) {
           pushToast(res.error || 'Не удалось подобрать треки', 'err');
           return;
@@ -1622,13 +1865,21 @@ export function App() {
       setWaveLoading(true);
       try {
         const disliked = dislikedKeysRef.current;
-        const res = await window.vkDesktop.getStreamMixAudios(undefined, 8, {
+        const excludeKeys = Array.from(
+          new Set([
+            ...Array.from(mixServedKeysRef.current).slice(-160),
+            ...history.slice(0, 40).map((t) => t.key),
+            ...Array.from(disliked).slice(-120),
+          ])
+        ).slice(-240);
+        const res = await window.vkDesktop.getStreamMixAudios(undefined, 12, {
           mixId: submix.mixId,
           entityId: submix.entityId,
-          excludeKeys: Array.from(disliked).slice(-150),
+          excludeKeys,
         });
         if (waveReqIdRef.current !== reqId) return;
         const filtered = res.tracks.filter((t) => !disliked.has(t.key));
+        filtered.forEach((t) => mixServedKeysRef.current.add(t.key));
         if (filtered.length === 0) {
           pushToast(res.error || 'Не удалось запустить микс', 'err');
           return;
@@ -2350,16 +2601,34 @@ export function App() {
     window.vkDesktop.startDragging();
   };
 
-  const openCatalogBlock = useCallback(async (blk: { id: string; title: string; subtitle?: string; sectionId?: string; tracks: VkTrack[] }) => {
+  const openCatalogBlock = useCallback(async (blk: {
+    id: string;
+    title: string;
+    subtitle?: string;
+    sectionId?: string;
+    dataType: 'audios' | 'playlists' | 'recommended_playlists';
+    layout?: string;
+    tracks: VkTrack[];
+    playlists: VkPlaylist[];
+    recommendedPlaylists?: VkCatalogRecommendedPlaylist[];
+  }) => {
     homeScrollTopRef.current = stageRef.current?.scrollTop ?? 0;
     const reqId = ++catalogBlockReqRef.current;
-    const initialTracks = blk.tracks.filter((t) => !dislikedKeysRef.current.has(t.key));
+    const isRecPlaylists = blk.dataType === 'recommended_playlists';
+    const isPlaylists = blk.dataType === 'playlists';
+    const initialTracks = isPlaylists || isRecPlaylists ? [] : blk.tracks.filter((t) => !dislikedKeysRef.current.has(t.key));
+    const initialPlaylists = isPlaylists ? blk.playlists : [];
+    const initialRecPlaylists = isRecPlaylists ? blk.recommendedPlaylists ?? [] : [];
     const view: CatalogBlockView = {
       id: blk.id,
       title: blk.title,
       subtitle: blk.subtitle,
       sectionId: blk.sectionId,
+      dataType: isRecPlaylists ? 'recommended_playlists' : isPlaylists ? 'playlists' : 'audios',
+      layout: blk.layout,
       tracks: initialTracks,
+      playlists: initialPlaylists,
+      recommendedPlaylists: initialRecPlaylists,
     };
     setCatalogBlockFilter('');
     setActiveCatalogBlock(view);
@@ -2374,23 +2643,57 @@ export function App() {
     try {
       const res = await window.vkDesktop.getCatalog(blk.sectionId);
       if (catalogBlockReqRef.current !== reqId) return;
-      const merged: VkTrack[] = [];
-      const seen = new Set<string>();
-      for (const b of res.blocks || []) {
-        if (b.dataType !== 'audios') continue;
-        for (const t of b.tracks || []) {
-          if (dislikedKeysRef.current.has(t.key) || seen.has(t.key)) continue;
-          seen.add(t.key);
-          merged.push(t);
+      if (isRecPlaylists) {
+        const mergedRec: VkCatalogRecommendedPlaylist[] = [];
+        const seenRec = new Set<string>();
+        for (const b of res.blocks || []) {
+          if (b.dataType !== 'recommended_playlists') continue;
+          for (const rp of b.recommendedPlaylists || []) {
+            if (seenRec.has(rp.playlist.key)) continue;
+            seenRec.add(rp.playlist.key);
+            mergedRec.push(rp);
+          }
+        }
+        if (mergedRec.length > 0) {
+          setActiveCatalogBlock((prev) =>
+            prev && prev.id === blk.id ? { ...prev, recommendedPlaylists: mergedRec } : prev
+          );
+        }
+      } else if (isPlaylists) {
+        const mergedPl: VkPlaylist[] = [];
+        const seenPl = new Set<string>();
+        for (const b of res.blocks || []) {
+          if (b.dataType !== 'playlists') continue;
+          for (const pl of b.playlists || []) {
+            if (seenPl.has(pl.key)) continue;
+            seenPl.add(pl.key);
+            mergedPl.push(pl);
+          }
+        }
+        if (mergedPl.length > 0) {
+          setActiveCatalogBlock((prev) =>
+            prev && prev.id === blk.id ? { ...prev, playlists: mergedPl } : prev
+          );
+        }
+      } else {
+        const merged: VkTrack[] = [];
+        const seen = new Set<string>();
+        for (const b of res.blocks || []) {
+          if (b.dataType !== 'audios') continue;
+          for (const t of b.tracks || []) {
+            if (dislikedKeysRef.current.has(t.key) || seen.has(t.key)) continue;
+            seen.add(t.key);
+            merged.push(t);
+          }
+        }
+        if (merged.length > 0) {
+          setActiveCatalogBlock((prev) =>
+            prev && prev.id === blk.id ? { ...prev, tracks: merged } : prev
+          );
         }
       }
-      if (merged.length > 0) {
-        setActiveCatalogBlock((prev) =>
-          prev && prev.id === blk.id ? { ...prev, tracks: merged } : prev
-        );
-      }
     } catch {
-      // Keep preview tracks if section fetch fails
+      // Keep preview items if section fetch fails
     } finally {
       if (catalogBlockReqRef.current === reqId) {
         setCatalogBlockLoading(false);
@@ -2398,12 +2701,38 @@ export function App() {
     }
   }, []);
 
+  const filteredCatalogBlockRecPlaylists = useMemo(() => {
+    const list = activeCatalogBlock?.recommendedPlaylists ?? [];
+    const q = catalogBlockFilter.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (rp) =>
+        rp.playlist.title.toLowerCase().includes(q) ||
+        (rp.ownerName || '').toLowerCase().includes(q) ||
+        rp.tracks.some(
+          (t) => t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q)
+        )
+    );
+  }, [activeCatalogBlock, catalogBlockFilter]);
+
   const filteredCatalogBlockTracks = useMemo(() => {
     const list = activeCatalogBlock?.tracks ?? [];
     const q = catalogBlockFilter.trim().toLowerCase();
     if (!q) return list;
     return list.filter(
       (t) => t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q)
+    );
+  }, [activeCatalogBlock, catalogBlockFilter]);
+
+  const filteredCatalogBlockPlaylists = useMemo(() => {
+    const list = activeCatalogBlock?.playlists ?? [];
+    const q = catalogBlockFilter.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (pl) =>
+        pl.title.toLowerCase().includes(q) ||
+        (pl.authorName || '').toLowerCase().includes(q) ||
+        (pl.subtitle || '').toLowerCase().includes(q)
     );
   }, [activeCatalogBlock, catalogBlockFilter]);
 
@@ -2479,11 +2808,11 @@ export function App() {
   };
 
   const showVolTipTemporarily = () => {
-    setVolTipVisible(true);
+    setVolWheelTip(true);
     if (volTipTimerRef.current !== null) window.clearTimeout(volTipTimerRef.current);
     volTipTimerRef.current = window.setTimeout(() => {
       volTipTimerRef.current = null;
-      setVolTipVisible(false);
+      setVolWheelTip(false);
     }, 1100);
   };
 
@@ -2809,6 +3138,10 @@ export function App() {
       onDragLeave={handleDragLeave}
       onDrop={(e) => void handleDropFiles(e)}
     >
+      <VkGarland
+        enabled={settings?.garland !== false && !focusOpen}
+        reducedEffects={Boolean(settings?.reducedEffects)}
+      />
       {dragActive && (
         <div className="drop-overlay">
           <div className="drop-card">
@@ -3182,16 +3515,16 @@ export function App() {
             {!collapsed && <div className="sb-divider-label">Система</div>}
 
             {[
-              { id: 'fckcensor' as const, label: 'FckCensor', icon: <IconShield size={17} /> },
-              { id: 'themes' as const, label: 'Дизайн', icon: <IconPalette size={17} /> },
-              { id: 'discord' as const, label: 'Discord RPC', icon: <IconDiscord size={17} /> },
               { id: 'settings' as const, label: 'Настройки', icon: <IconSettings size={17} /> },
             ].map((item) => (
               <button
                 key={item.id}
-                className={`sb-item ${page === item.id ? 'active' : ''}`}
+                className={`sb-item ${page === 'settings' || page === 'fckcensor' || page === 'themes' || page === 'discord' ? 'active' : ''}`}
                 title={collapsed ? item.label : undefined}
-                onClick={() => setPage(item.id)}
+                onClick={() => {
+                  setSettingsCategory('root');
+                  setPage(item.id);
+                }}
               >
                 <span className="sb-icon">{item.icon}</span>
                 {!collapsed && <span>{item.label}</span>}
@@ -3259,6 +3592,8 @@ export function App() {
               currentTrack={engine.state.currentTrack}
               isPlaying={engine.state.isPlaying}
               markReplaced={markReplaced}
+              getAnalyser={engine.getAnalyser}
+              reducedEffects={Boolean(settings?.reducedEffects)}
               onStartMix={(nextCfg, label) => void startVkMix(nextCfg, label)}
               onStartSubmix={(submix) => void startSubmix(submix)}
               onStartWavePreset={(cfg, label) => void startWavePreset(cfg, label)}
@@ -3312,69 +3647,222 @@ export function App() {
               }
             />
           ) : page === 'my' ? (
-            <div className="page" key="page-my">
-              <div className="page-head">
-                <div>
-                  <h1>Моя музыка</h1>
-                  <p className="page-sub">
-                    {filteredMyTracks.length} из {myTracks.length} треков
-                  </p>
-                </div>
-                <div className="btn-row">
-                  {filteredMyTracks.length > 0 && (
-                    <>
-                      <button className="btn btn-primary" onClick={() => playTracks(filteredMyTracks, 0)}>
-                        <IconPlay size={14} /> Слушать всё
-                      </button>
-                      <button className="btn" onClick={() => shuffleTracks(filteredMyTracks)}>
-                        <IconShuffle size={14} /> Перемешать
-                      </button>
-                      <button
-                        className="btn"
-                        disabled={Boolean(batchProgress)}
-                        title="Скачать показанные треки на ПК"
-                        onClick={() => void handleBatchDownload(filteredMyTracks)}
-                      >
-                        <IconDownload size={14} /> Скачать все
-                      </button>
-                    </>
+            <div className="page my-lib-page" key="page-my">
+              <div className="my-lib-search-row">
+                <div className="catalog-search-bar" style={{ flex: 1 }}>
+                  <IconSearch size={16} />
+                  <input
+                    placeholder="Поиск по моим трекам"
+                    value={filterText}
+                    onChange={(e) => setFilterText(e.target.value)}
+                  />
+                  {filterText && (
+                    <button
+                      type="button"
+                      className="catalog-search-clear"
+                      title="Очистить"
+                      onClick={() => setFilterText('')}
+                    >
+                      <IconClose size={14} />
+                    </button>
                   )}
-                  <button className="btn" onClick={() => void loadMyTracks(false)}>
-                    <IconRefresh size={14} />
-                  </button>
                 </div>
+                <VkSortDropdown value={sortMode} onChange={setSortMode} />
+                <button
+                  type="button"
+                  className="btn"
+                  title="Обновить библиотеку"
+                  onClick={() => void loadMyTracks(false)}
+                >
+                  <IconRefresh size={14} />
+                </button>
               </div>
 
-              {myTracks.length > 0 && (
-                <div className="hero-banner">
-                  <div className="hero-stat">
-                    <span className="hero-val">{myTracks.length}</span>
-                    <span className="hero-lbl">треков</span>
+              <SmartCarousel className="vk-sq-row my-lib-shelf" step={440}>
+                <button type="button" className="vk-sq-card" onClick={() => setPage('stats')}>
+                  <div className="vk-sq-art vk-sq-year">
+                    <span className="vk-sq-year-num">26</span>
                   </div>
-                  <div className="hero-sep" />
-                  <div className="hero-stat">
-                    <span className="hero-val">{formatHoursShort(myLibraryStats.totalSec)}</span>
-                    <span className="hero-lbl">длительность</span>
+                  <div className="vk-sq-title">Итоги 2026</div>
+                  <div className="vk-sq-sub">
+                    {stats.totalPlays > 0 ? `${stats.totalPlays} прослуш.` : 'Статистика'}
                   </div>
-                  <div className="hero-sep" />
-                  <div className="hero-stat accent">
-                    <span className="hero-val">{myLibraryStats.replaced}</span>
-                    <span className="hero-lbl">⇄ FckCensor</span>
-                  </div>
-                </div>
-              )}
+                </button>
 
-              {myTracks.length > 0 && (
-                <div className="filter-bar">
-                  <div className="filter-input-wrap">
-                    <IconSearch size={14} />
-                    <input
-                      placeholder="Фильтр по названию или артисту..."
-                      value={filterText}
-                      onChange={(e) => setFilterText(e.target.value)}
+                <div
+                  className="vk-sq-card"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setPage('history')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setPage('history');
+                    }
+                  }}
+                >
+                  <TiltedCollage
+                    tracks={history}
+                    latestOnLeft
+                    gradient="linear-gradient(135deg, #c084fc 0%, #db2777 100%)"
+                  />
+                  <div className="vk-sq-title">Недавнее</div>
+                  <div className="vk-sq-sub">{history.length > 0 ? `${history.length} треков` : 'История'}</div>
+                </div>
+
+                <div
+                  className="vk-sq-card"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    setActivePlaylist(null);
+                    setActiveCustomPlId(null);
+                    setPage('playlists');
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setActivePlaylist(null);
+                      setActiveCustomPlId(null);
+                      setPage('playlists');
+                    }
+                  }}
+                >
+                  <TiltedCollage
+                    tracks={playlists.map((p) => ({
+                      key: p.key,
+                      ownerId: p.ownerId,
+                      audioId: p.playlistId,
+                      title: p.title,
+                      artist: p.authorName,
+                      duration: 0,
+                      coverUrl: p.coverUrl,
+                      thumbUrl: p.thumbUrl,
+                      url: '',
+                      isReplaced: false,
+                      isRestricted: false,
+                    }))}
+                    gradient="linear-gradient(135deg, #60a5fa 0%, #4f46e5 100%)"
+                    fallbackIcon={<IconPlaylists size={30} />}
+                  />
+                  <div className="vk-sq-title">Плейлисты</div>
+                  <div className="vk-sq-sub">{playlists.length + customPlaylists.length} шт.</div>
+                </div>
+
+                <div
+                  className="vk-sq-card"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    setActivePlaylist(null);
+                    setActiveCustomPlId(null);
+                    setPage('playlists');
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setActivePlaylist(null);
+                      setActiveCustomPlId(null);
+                      setPage('playlists');
+                    }
+                  }}
+                >
+                  <TiltedCollage
+                    tracks={myAlbumsList.map((p) => ({
+                      key: p.key,
+                      ownerId: p.ownerId,
+                      audioId: p.playlistId,
+                      title: p.title,
+                      artist: p.authorName,
+                      duration: 0,
+                      coverUrl: p.coverUrl,
+                      thumbUrl: p.thumbUrl,
+                      url: '',
+                      isReplaced: false,
+                      isRestricted: false,
+                    }))}
+                    gradient="linear-gradient(135deg, #fb923c 0%, #ea580c 100%)"
+                    fallbackIcon={<IconMusic size={30} />}
+                  />
+                  <div className="vk-sq-title">Альбомы</div>
+                  <div className="vk-sq-sub">{myAlbumsList.length} шт.</div>
+                </div>
+
+                {downloads.length > 0 && (
+                  <div
+                    className="vk-sq-card"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      void loadDownloads();
+                      setPage('downloads');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void loadDownloads();
+                        setPage('downloads');
+                      }
+                    }}
+                  >
+                    <TiltedCollage
+                      tracks={downloads}
+                      gradient="linear-gradient(135deg, #64748b 0%, #334155 100%)"
+                      fallbackIcon={<IconDownload size={30} />}
                     />
+                    <div className="vk-sq-title">Скачанные</div>
+                    <div className="vk-sq-sub">{downloads.length} офлайн</div>
                   </div>
-                  <VkSortDropdown value={sortMode} onChange={setSortMode} />
+                )}
+              </SmartCarousel>
+
+              <div className="my-lib-section-head">
+                <div className="my-lib-title-row">
+                  <h1>Мои треки</h1>
+                  <span className="my-lib-count">{filteredMyTracks.length}</span>
+                </div>
+                {filteredMyTracks.length > 0 && (
+                  <div className="btn-row">
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Перемешать"
+                      onClick={() => shuffleTracks(filteredMyTracks)}
+                    >
+                      <IconShuffle size={15} /> Перемешать
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => playTracks(filteredMyTracks, 0)}
+                    >
+                      <IconPlay size={14} /> Слушать всё
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={Boolean(batchProgress)}
+                      title="Скачать показанные треки на ПК"
+                      onClick={() => void handleBatchDownload(filteredMyTracks)}
+                    >
+                      <IconDownload size={14} />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {myQuickChips.length > 1 && (
+                <div className="my-lib-chips">
+                  {myQuickChips.map((chip) => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      className={`my-lib-chip ${myQuickChip === chip.id ? 'active' : ''}`}
+                      onClick={() => setMyQuickChip(chip.id)}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
                 </div>
               )}
 
@@ -4410,7 +4898,11 @@ export function App() {
                 <IconSearch size={16} />
                 <input
                   type="text"
-                  placeholder="Поиск музыки"
+                  placeholder={
+                    activeCatalogBlock.dataType === 'playlists' || activeCatalogBlock.dataType === 'recommended_playlists'
+                      ? 'Поиск подборок'
+                      : 'Поиск музыки'
+                  }
                   value={catalogBlockFilter}
                   onChange={(e) => setCatalogBlockFilter(e.target.value)}
                 />
@@ -4426,46 +4918,243 @@ export function App() {
                 )}
               </div>
 
-              <div className="catalog-block-actions">
-                <button
-                  type="button"
-                  className="catalog-shuffle-btn"
-                  disabled={filteredCatalogBlockTracks.length === 0}
-                  onClick={() => shuffleTracks(filteredCatalogBlockTracks)}
-                >
-                  <IconShuffle size={17} />
-                  <span>Перемешать все</span>
-                </button>
-                {catalogBlockLoading && <span className="spinner spinner-xs" aria-label="Загрузка" />}
-                {!catalogBlockLoading && filteredCatalogBlockTracks.length > 0 && (
-                  <span className="catalog-block-count">{filteredCatalogBlockTracks.length} треков</span>
-                )}
-              </div>
+              {activeCatalogBlock.dataType === 'recommended_playlists' ? (
+                <>
+                  <div className="catalog-block-actions">
+                    {catalogBlockLoading && <span className="spinner spinner-xs" aria-label="Загрузка" />}
+                    {!catalogBlockLoading && (
+                      <span className="catalog-block-count">{filteredCatalogBlockRecPlaylists.length} шт.</span>
+                    )}
+                  </div>
+                  <div className="vk-friend-grid">
+                    {filteredCatalogBlockRecPlaylists.map((rp) => {
+                      const pct = rp.percentage > 0 ? `${Math.round(rp.percentage * 100)}%` : '';
+                      const isPlPlaying = playingPlaylistKey === rp.playlist.key && engine.state.isPlaying;
+                      return (
+                        <div key={rp.playlist.key} className="vk-friend-card">
+                          <div
+                            className="vk-friend-head"
+                            style={{
+                              background: `linear-gradient(135deg, ${rp.color || '#2563eb'} 0%, #0f172a 125%)`,
+                            }}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => {
+                              setPlaylistReturnPage('catalog-block');
+                              setActiveCustomPlId(null);
+                              setPage('playlists');
+                              void openPlaylist(rp.playlist, false);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setPlaylistReturnPage('catalog-block');
+                                setActiveCustomPlId(null);
+                                setPage('playlists');
+                                void openPlaylist(rp.playlist, false);
+                              }
+                            }}
+                          >
+                            {rp.coverUrl && (
+                              <img
+                                className="vk-friend-head-bg"
+                                src={rp.playlist.thumbUrl || rp.coverUrl}
+                                alt=""
+                                loading="lazy"
+                                decoding="async"
+                              />
+                            )}
+                            <div className="vk-friend-head-inner">
+                              <div className="vk-friend-pct">
+                                {pct && <b>{pct}</b>}
+                                {pct && ' · '}
+                                {rp.percentageTitle}
+                              </div>
+                              <div className="vk-friend-title-row">
+                                <div className="vk-friend-meta">
+                                  <div className="vk-friend-title">{rp.playlist.title}</div>
+                                  <div className="vk-friend-owner">
+                                    {rp.ownerPhoto && <img src={rp.ownerPhoto} alt="" loading="lazy" decoding="async" />}
+                                    <span>{rp.ownerName || 'Пользователь VK'}</span>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  className={`algo-play-btn sm ${isPlPlaying ? 'playing' : ''}`}
+                                  title={isPlPlaying ? `Пауза «${rp.playlist.title}»` : `Слушать «${rp.playlist.title}»`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (playingPlaylistKey === rp.playlist.key) engine.togglePlayPause();
+                                    else void playPlaylistNow(rp.playlist);
+                                  }}
+                                >
+                                  {isPlPlaying ? <IconPause size={15} /> : <IconPlay size={15} />}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                          {rp.tracks.length > 0 && (
+                            <div className="vk-friend-tracks">
+                              {rp.tracks.map((t, ti) => {
+                                const isCur = engine.state.currentTrack?.key === t.key;
+                                return (
+                                  <div
+                                    key={`${t.key}-rec-${ti}`}
+                                    className={`similar-item ${isCur ? 'active' : ''}`}
+                                    onClick={() => playTracks(rp.tracks, ti)}
+                                    onContextMenu={(e) => {
+                                      e.preventDefault();
+                                      openContextMenu(t, e.clientX, e.clientY, 'external');
+                                    }}
+                                  >
+                                    <div className="similar-cover-wrap">
+                                      {t.coverUrl ? (
+                                        <img src={t.thumbUrl || t.coverUrl} alt="" loading="lazy" decoding="async" />
+                                      ) : (
+                                        <div className="tr-cover-empty"><IconTrackNote size={21} /></div>
+                                      )}
+                                      <span className="similar-cover-play">
+                                        {isCur && engine.state.isPlaying ? <IconPause size={14} /> : <IconPlay size={14} />}
+                                      </span>
+                                    </div>
+                                    <div className="similar-meta">
+                                      <div className="similar-title">
+                                        <span>{t.title}</span>
+                                        {markReplaced && t.isReplaced && (
+                                          <span className="replaced-pill" title="Подменён FckCensor">⇄</span>
+                                        )}
+                                      </div>
+                                      <span className="similar-artist">{t.artist}</span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              ) : activeCatalogBlock.dataType === 'playlists' ? (
+                <>
+                  <div className="catalog-block-actions">
+                    {catalogBlockLoading && <span className="spinner spinner-xs" aria-label="Загрузка" />}
+                    {!catalogBlockLoading && (
+                      <span className="catalog-block-count">{filteredCatalogBlockPlaylists.length} шт.</span>
+                    )}
+                  </div>
+                  {activeCatalogBlock.layout === 'podcast_cards' ? (
+                    <div className="podcast-v-grid">
+                      {filteredCatalogBlockPlaylists.map((pl) => (
+                        <div
+                          key={pl.key}
+                          className="podcast-v-card shine-card"
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => {
+                            setPlaylistReturnPage('catalog-block');
+                            setActiveCustomPlId(null);
+                            setPage('playlists');
+                            void openPlaylist(pl, false);
+                          }}
+                        >
+                          <div className="podcast-v-cover">
+                            {pl.coverUrl ? (
+                              <img src={pl.thumbUrl || pl.coverUrl} alt="" loading="lazy" decoding="async" />
+                            ) : (
+                              <div className="tr-cover-empty"><IconMusic size={32} /></div>
+                            )}
+                          </div>
+                          <div className="podcast-v-title">{pl.title}</div>
+                          <div className="podcast-v-desc">{pl.subtitle || pl.authorName}</div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="vk-ed-grid">
+                      {filteredCatalogBlockPlaylists.map((pl) => {
+                        const isPlPlaying = playingPlaylistKey === pl.key && engine.state.isPlaying;
+                        return (
+                          <div
+                            key={pl.key}
+                            className={`pl-card vk-pl-card shine-card ${isPlPlaying ? 'is-playing' : ''}`}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => {
+                              setPlaylistReturnPage('catalog-block');
+                              setActiveCustomPlId(null);
+                              setPage('playlists');
+                              void openPlaylist(pl, false);
+                            }}
+                          >
+                            <div className="vk-pl-cover-wrap">
+                              {pl.coverUrl ? (
+                                <img className="pl-cover" src={pl.thumbUrl || pl.coverUrl} alt="" loading="lazy" decoding="async" />
+                              ) : (
+                                <div className="pl-cover tr-cover-empty"><IconMusic size={34} /></div>
+                              )}
+                              <PlaylistCoverOverlay
+                                playlist={pl}
+                                isPlaying={isPlPlaying}
+                                isSaved={savedPlaylistKeys.has(pl.key) || Boolean(pl.isFollowing)}
+                                onPlayNow={(p) => void playPlaylistNow(p)}
+                                onToggleSave={(p) => void handleToggleSavePlaylist(p)}
+                                onShare={handleSharePlaylist}
+                              />
+                            </div>
+                            <div className="pl-title">{pl.title}</div>
+                            <div className="pl-sub">{pl.authorName || pl.subtitle || `${pl.totalCount || 0} треков`}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="catalog-block-actions">
+                    <button
+                      type="button"
+                      className="catalog-shuffle-btn"
+                      disabled={filteredCatalogBlockTracks.length === 0}
+                      onClick={() => shuffleTracks(filteredCatalogBlockTracks)}
+                    >
+                      <IconShuffle size={17} />
+                      <span>Перемешать все</span>
+                    </button>
+                    {catalogBlockLoading && <span className="spinner spinner-xs" aria-label="Загрузка" />}
+                    {!catalogBlockLoading && filteredCatalogBlockTracks.length > 0 && (
+                      <span className="catalog-block-count">{filteredCatalogBlockTracks.length} треков</span>
+                    )}
+                  </div>
 
-              <TrackList
-                tracks={filteredCatalogBlockTracks}
-                currentKey={engine.state.currentTrack?.key ?? null}
-                isPlaying={engine.state.isPlaying}
-                markReplaced={markReplaced}
-                libraryKeys={myTrackKeys}
-                isTrackInLibrary={checkInLibrary}
-                downloadingKeys={downloadingKeys}
-                onPlay={playTracks}
-                onOverride={setOverrideTarget}
-                onOpenSnippet={setSnippetTrack}
-                onDownload={(t) => void handleDownload(t)}
-                onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
-                customPlaylists={customPlaylists}
-                editableVkPlaylists={editableVkPlaylists}
-                onBulkAddToQueue={handleBulkAddToQueue}
-                onBulkDownload={(ts) => void handleBatchDownload(ts)}
-                onBulkAddOrDelete={(ts, m) => void handleBulkAddOrDelete(ts, m)}
-                onBulkAddToCustomPlaylist={handleBulkAddToCustomPlaylist}
-                onBulkAddToVkPlaylist={(pl, ts) => void handleBulkAddToVkPlaylist(pl, ts)}
-                onArtistClick={handleArtistClick}
-                onContextMenu={(t, x, y) => openContextMenu(t, x, y, 'external')}
-                mode="external"
-              />
+                  <TrackList
+                    tracks={filteredCatalogBlockTracks}
+                    currentKey={engine.state.currentTrack?.key ?? null}
+                    isPlaying={engine.state.isPlaying}
+                    markReplaced={markReplaced}
+                    libraryKeys={myTrackKeys}
+                    isTrackInLibrary={checkInLibrary}
+                    downloadingKeys={downloadingKeys}
+                    onPlay={playTracks}
+                    onOverride={setOverrideTarget}
+                    onOpenSnippet={setSnippetTrack}
+                    onDownload={(t) => void handleDownload(t)}
+                    onAddOrDelete={(t) => void handleAddOrDelete(t, 'external')}
+                    customPlaylists={customPlaylists}
+                    editableVkPlaylists={editableVkPlaylists}
+                    onBulkAddToQueue={handleBulkAddToQueue}
+                    onBulkDownload={(ts) => void handleBatchDownload(ts)}
+                    onBulkAddOrDelete={(ts, m) => void handleBulkAddOrDelete(ts, m)}
+                    onBulkAddToCustomPlaylist={handleBulkAddToCustomPlaylist}
+                    onBulkAddToVkPlaylist={(pl, ts) => void handleBulkAddToVkPlaylist(pl, ts)}
+                    onArtistClick={handleArtistClick}
+                    onContextMenu={(t, x, y) => openContextMenu(t, x, y, 'external')}
+                    mode="external"
+                  />
+                </>
+              )}
             </div>
           ) : page === 'recoms' ? (
             <div className="page" key="page-recoms">
@@ -4788,19 +5477,45 @@ export function App() {
                 />
               )}
             </div>
-          ) : page === 'fckcensor' ? (
-            <div className="page m3-page" key="page-fck">
-              <div className="m3-page-head">
-                <div>
-                  <h1>FckCensor VK v{fck?.version ?? '0.6.0'}</h1>
-                  <p className="m3-page-sub">Автоматическая и ручная подмена цензурных и удалённых треков</p>
-                </div>
-                <span className={`m3-status-pill ${fckOn ? 'state-up-to-date' : 'state-idle'}`}>
-                  {fckOn ? 'Активен' : 'Выключен'}
-                </span>
-              </div>
-
-              {fck && (
+          ) : (page === 'settings' || page === 'fckcensor' || page === 'themes' || page === 'discord') && settings ? (
+            <SettingsPage
+              settings={settings}
+              visualizerMode={visualizerMode}
+              getAnalyser={engine.getAnalyser}
+              isPlaying={engine.state.isPlaying}
+              dislikedItems={dislikedItems}
+              onRestoreDisliked={handleRestoreDisliked}
+              onClearDisliked={handleClearDisliked}
+              appVersion={appVersion}
+              updateState={updateState}
+              updateInfo={updateInfo}
+              updateProgress={updateProgress}
+              updateError={updateError}
+              onUpdateSettings={updateSettings}
+              onUpdateCrossfade={updateCrossfadeOptimistic}
+              onPickDownloadsDir={() => void handlePickDownloadsDir()}
+              onExportBackup={() => void handleExportBackup()}
+              onImportBackup={() => void handleImportBackup()}
+              onCheckUpdate={() => void handleCheckUpdate(false)}
+              onInstallUpdate={() => void handleInstallUpdate()}
+              initialCategory={
+                page === 'fckcensor'
+                  ? 'fckcensor'
+                  : page === 'themes'
+                  ? 'appearance'
+                  : page === 'discord'
+                  ? 'discord'
+                  : settingsCategory
+              }
+              onCategoryChange={(cat) => {
+                setSettingsCategory(cat);
+                if (page !== 'settings') setPage('settings');
+              }}
+              fckBadge={fckOn ? 'Вкл' : 'Выкл'}
+              discordBadge={discord.state === 'connected' ? 'Вкл' : undefined}
+              fckCensorSlot={
+                <div className="settings-slot-body">
+                  {fck && (
                 <M3SwitchBanner
                   label={fck.settings.enabled ? 'FckCensor включён' : 'FckCensor выключен'}
                   checked={fck.settings.enabled}
@@ -4947,20 +5662,16 @@ export function App() {
                   )}
                 </M3ListGroup>
               </section>
-            </div>
-          ) : page === 'themes' && settings ? (
-            <div className="page m3-page" key="page-themes">
-              <div className="m3-page-head">
-                <div>
-                  <h1>Дизайн Vexa</h1>
-                  <p className="m3-page-sub">Темы Material You, акцентный цвет и свой CSS</p>
                 </div>
-                <M3Button variant="tonal" onClick={() => void window.vkDesktop.openThemesFolder()}>
-                  <IconFolder size={15} /> themes/
-                </M3Button>
-              </div>
-
-              <div className="m3-settings-columns">
+              }
+              appearanceSlot={
+                <div className="settings-slot-body">
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+                    <M3Button variant="tonal" onClick={() => void window.vkDesktop.openThemesFolder()}>
+                      <IconFolder size={15} /> themes/
+                    </M3Button>
+                  </div>
+                  <div className="m3-settings-columns">
                 <div className="m3-col">
                   <section className="m3-section">
                     <M3SectionHeader>Темы оформления</M3SectionHeader>
@@ -5087,14 +5798,36 @@ export function App() {
                   </section>
 
                   <section className="m3-section">
-                    <M3SectionHeader>Интерфейс</M3SectionHeader>
+                    <M3SectionHeader>Интерфейс и панель плеера</M3SectionHeader>
                     <M3ListGroup>
+                      <div className="m3-item m3-stack-row">
+                        <div className="m3-row-text">
+                          <span className="m3-row-title">Стиль панели плеера</span>
+                          <span className="m3-row-sub">Классическая нижняя полоса или плавающая капсула</span>
+                        </div>
+                        <M3SegmentedButtons<'classic' | 'capsule'>
+                          ariaLabel="Стиль панели плеера"
+                          value={settings.playerBarStyle === 'capsule' ? 'capsule' : 'classic'}
+                          options={[
+                            { value: 'classic', label: 'Классическая' },
+                            { value: 'capsule', label: 'Капсула' },
+                          ]}
+                          onChange={(next) => void updateSettings({ playerBarStyle: next })}
+                        />
+                      </div>
+                      {(settings.playerBarStyle || 'classic') === 'capsule' && (
+                        <M3SwitchRow
+                          title="Тёмная капсула на светлой теме"
+                          subtitle="Контрастная тёмная стеклянная панель поверх светлых тем"
+                          checked={Boolean(settings.capsuleDark)}
+                          onToggle={() => void updateSettings({ capsuleDark: !settings.capsuleDark })}
+                        />
+                      )}
                       <M3SwitchRow
-                        icon={<IconWand size={17} />}
-                        title="Адаптивный цвет под обложку"
-                        subtitle="Автоматически подстраивает акцент под текущий трек"
-                        checked={settings.dynamicAccent !== false}
-                        onToggle={() => void updateSettings({ dynamicAccent: settings.dynamicAccent === false })}
+                        title="Новогодняя гирлянда сверху"
+                        subtitle="Оригинальная гирлянда VK в верхней части окна"
+                        checked={settings.garland !== false}
+                        onToggle={() => void updateSettings({ garland: settings.garland === false })}
                       />
                       <M3SwitchRow
                         title="Компактный список треков"
@@ -5194,23 +5927,20 @@ export function App() {
                   </section>
                 </div>
               </div>
-            </div>
-          ) : page === 'discord' && settings ? (
-            <div className="page m3-page" key="page-discord">
-              <div className="m3-page-head">
-                <div>
-                  <h1>Discord Rich Presence</h1>
-                  <p className="m3-page-sub">Показывайте текущий трек в профиле Discord</p>
                 </div>
-                <span
-                  className={`m3-status-pill ${
-                    discord.state === 'connected'
-                      ? 'state-up-to-date'
-                      : discord.state === 'error'
-                      ? 'state-error'
-                      : 'state-idle'
-                  }`}
-                >
+              }
+              discordSlot={
+                <div className="settings-slot-body">
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+                    <span
+                      className={`m3-status-pill ${
+                        discord.state === 'connected'
+                          ? 'state-up-to-date'
+                          : discord.state === 'error'
+                          ? 'state-error'
+                          : 'state-idle'
+                      }`}
+                    >
                   {discord.state === 'connected'
                     ? `Подключено: ${discord.username}`
                     : discord.state === 'error'
@@ -5297,28 +6027,8 @@ export function App() {
                   </section>
                 </div>
               </div>
-            </div>
-          ) : page === 'settings' && settings ? (
-            <SettingsPage
-              settings={settings}
-              visualizerMode={visualizerMode}
-              getAnalyser={engine.getAnalyser}
-              isPlaying={engine.state.isPlaying}
-              dislikedItems={dislikedItems}
-              onRestoreDisliked={handleRestoreDisliked}
-              onClearDisliked={handleClearDisliked}
-              appVersion={appVersion}
-              updateState={updateState}
-              updateInfo={updateInfo}
-              updateProgress={updateProgress}
-              updateError={updateError}
-              onUpdateSettings={updateSettings}
-              onUpdateCrossfade={updateCrossfadeOptimistic}
-              onPickDownloadsDir={() => void handlePickDownloadsDir()}
-              onExportBackup={() => void handleExportBackup()}
-              onImportBackup={() => void handleImportBackup()}
-              onCheckUpdate={() => void handleCheckUpdate(false)}
-              onInstallUpdate={() => void handleInstallUpdate()}
+                </div>
+              }
             />
           ) : null}
         </main>
@@ -5467,7 +6177,7 @@ export function App() {
             <button className="pb-btn" title="Предыдущий" onClick={engine.playPrev}>
               <IconPrev size={18} />
             </button>
-            <button className="pb-play" title="Пауза / Воспроизведение (Space)" onClick={engine.togglePlayPause}>
+            <button className="pb-play" title="Пауза / Воспроизведение" onClick={engine.togglePlayPause}>
               {engine.state.isLoading ? <div className="spinner spinner-sm" /> : engine.state.isPlaying ? <IconPause size={18} /> : <IconPlay size={18} />}
             </button>
             <button className="pb-btn" title="Следующий" onClick={engine.playNext}>
@@ -5544,9 +6254,6 @@ export function App() {
           </button>
           <button className={`pb-btn ${drawerTab === 'queue' ? 'active' : ''}`} title="Очередь" onClick={() => setDrawerTab(drawerTab === 'queue' ? null : 'queue')}>
             <IconQueue size={16} />
-            {engine.state.queue.length > 0 && (
-              <span className="pb-queue-badge">{engine.state.queue.length > 99 ? '99+' : engine.state.queue.length}</span>
-            )}
           </button>
           <div
             className="pb-vol-wrap"
@@ -5556,29 +6263,63 @@ export function App() {
               engine.setVolume(next);
               showVolTipTemporarily();
             }}
-            onMouseEnter={() => setVolTipVisible(true)}
-            onMouseLeave={() => setVolTipVisible(false)}
           >
-            {volTipVisible && (
-              <span className="pb-vol-tip">
-                {Math.round((engine.state.muted ? 0 : engine.state.volume) * 100)}%
-              </span>
-            )}
             <button className="pb-btn" title="Без звука" onClick={engine.toggleMute}>
               {engine.state.muted || engine.state.volume <= 0.01 ? <IconMute size={16} /> : <IconVolume size={16} />}
             </button>
-            <input
-              className="pb-vol"
-              type="range"
-              min={0}
-              max={1}
-              step={0.02}
-              value={engine.state.muted ? 0 : engine.state.volume}
-              onChange={(e) => {
-                engine.setVolume(parseFloat(e.target.value));
-                showVolTipTemporarily();
+            <div
+              className="pb-vol-slider-wrap"
+              onMouseMove={(e) => {
+                const el = volSliderRef.current;
+                if (!el) return;
+                const rect = el.getBoundingClientRect();
+                if (rect.width <= 0) return;
+                const rawRatio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                const thumbRatio = Math.max(
+                  0,
+                  Math.min(1, (e.clientX - (rect.left + 7)) / Math.max(1, rect.width - 14))
+                );
+                setVolHover({ ratio: rawRatio, pct: Math.round(thumbRatio * 100) });
               }}
-            />
+              onMouseLeave={() => setVolHover(null)}
+            >
+              {(volDragging || volHover !== null || volWheelTip) && (() => {
+                const useThumb = volDragging || (volWheelTip && volHover === null);
+                const curRatio = engine.state.muted ? 0 : engine.state.volume;
+                const leftStyle = useThumb
+                  ? `calc(${Math.round(curRatio * 100)}% + ${((0.5 - curRatio) * 14).toFixed(1)}px)`
+                  : `${(volHover!.ratio * 100).toFixed(2)}%`;
+                const labelPct = useThumb ? Math.round(curRatio * 100) : volHover!.pct;
+                return (
+                  <span className="pb-vol-tip" style={{ left: leftStyle }}>
+                    {labelPct}%
+                  </span>
+                );
+              })()}
+              <input
+                ref={volSliderRef}
+                className="pb-vol"
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={engine.state.muted ? 0 : engine.state.volume}
+                onPointerDown={() => {
+                  setVolDragging(true);
+                  const endDrag = () => {
+                    setVolDragging(false);
+                    window.removeEventListener('pointerup', endDrag);
+                    window.removeEventListener('pointercancel', endDrag);
+                  };
+                  window.addEventListener('pointerup', endDrag);
+                  window.addEventListener('pointercancel', endDrag);
+                }}
+                onChange={(e) => {
+                  engine.setVolume(parseFloat(e.target.value));
+                  showVolTipTemporarily();
+                }}
+              />
+            </div>
           </div>
         </div>
       </footer>
@@ -5772,6 +6513,10 @@ export function App() {
       <EqualizerModal
         open={eqOpen}
         eq={currentEq}
+        normalizeVolume={Boolean(settings?.normalizeVolume)}
+        onToggleNormalizeVolume={() =>
+          void updateSettings({ normalizeVolume: !settings?.normalizeVolume })
+        }
         onChange={updateEqualizerOptimistic}
         onClose={() => setEqOpen(false)}
       />

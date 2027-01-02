@@ -1269,6 +1269,10 @@ impl VkApiClient {
                         .and_then(|v| v.as_i64())
                         .and_then(unix_ts_to_year)
                 }),
+            genre_id: raw
+                .get("genre_id")
+                .and_then(|v| v.as_i64())
+                .filter(|&g| g > 0),
             url,
             access_key: raw.get("access_key").and_then(|v| v.as_str()).map(String::from),
             lyrics_id: raw.get("lyrics_id").and_then(|v| v.as_i64()),
@@ -1382,6 +1386,7 @@ impl VkApiClient {
             is_explicit,
             plays: raw.get("plays").and_then(|v| v.as_i64()).filter(|&n| n > 0),
             is_following: raw.get("is_following").and_then(|v| v.as_bool()),
+            genres: extract_playlist_genres(raw),
         }
     }
 
@@ -2699,6 +2704,7 @@ impl VkApiClient {
                             is_explicit: t.is_explicit,
                             plays: None,
                             is_following: None,
+                            genres: None,
                         };
                         e.insert(pl.clone());
                         albums.push(pl);
@@ -2789,6 +2795,51 @@ impl VkApiClient {
                     .map(|_| ())
             }
         }
+    }
+
+    pub async fn resolve_album_genres(
+        &self,
+        albums: &[crate::types::VkAlbumGenreQuery],
+    ) -> HashMap<String, Vec<String>> {
+        let mut out: HashMap<String, Vec<String>> = HashMap::new();
+        let valid: Vec<&crate::types::VkAlbumGenreQuery> = albums
+            .iter()
+            .filter(|a| a.owner_id != 0 && a.album_id != 0 && !a.key.trim().is_empty())
+            .take(100)
+            .collect();
+        if valid.is_empty() {
+            return out;
+        }
+        for chunk in valid.chunks(25) {
+            let calls: Vec<String> = chunk
+                .iter()
+                .map(|a| {
+                    let ak = a
+                        .access_key
+                        .as_deref()
+                        .unwrap_or("")
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                        .collect::<String>();
+                    format!(
+                        "API.audio.getPlaylistById({{\"owner_id\":{},\"playlist_id\":{},\"access_key\":\"{ak}\"}})",
+                        a.owner_id, a.album_id
+                    )
+                })
+                .collect();
+            let code = format!("return [{}];", calls.join(","));
+            if let Ok(Value::Array(items)) = self
+                .call_method_v("execute", &[("code", code)], "5.199")
+                .await
+            {
+                for (q, item) in chunk.iter().zip(items.iter()) {
+                    if let Some(genres) = extract_playlist_genres(item) {
+                        out.insert(q.key.clone(), genres);
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub async fn get_mini_app_url(&self, app_id: i64, hash: Option<&str>) -> VkMiniAppUrlResult {
@@ -3696,6 +3747,7 @@ impl VkApiClient {
                         is_explicit: None,
                         plays: None,
                         is_following: None,
+                        genres: None,
                     },
                 );
             }
@@ -3748,6 +3800,7 @@ impl VkApiClient {
                     thumb_url: None,
                     date: None,
                     year: None,
+                    genre_id: None,
                     url: self.proxy.resolve_media_url(&stream_url),
                     access_key: None,
                     lyrics_id: None,
@@ -3998,6 +4051,7 @@ impl VkApiClient {
                                 is_explicit: None,
                                 plays: None,
                                 is_following: None,
+                                genres: None,
                             });
                         }
                     }
@@ -4039,6 +4093,7 @@ impl VkApiClient {
                                     is_explicit: None,
                                     plays: None,
                                     is_following: None,
+                                    genres: None,
                                 });
                             }
                         }
@@ -4404,6 +4459,7 @@ impl VkApiClient {
         };
 
         let mut seen: HashSet<String> = exclude_keys.iter().cloned().collect();
+        let mut seen_meta: HashSet<(String, String)> = HashSet::new();
         let mut tracks: Vec<VkTrack> = Vec::new();
         let mut failed_first = false;
         let mut empty_streak = 0usize;
@@ -4438,6 +4494,13 @@ impl VkApiClient {
                         if t.is_restricted && t.url.is_empty() {
                             continue;
                         }
+                        let meta_key = (
+                            t.artist.trim().to_lowercase(),
+                            t.title.trim().to_lowercase(),
+                        );
+                        if !meta_key.0.is_empty() && !meta_key.1.is_empty() && !seen_meta.insert(meta_key) {
+                            continue;
+                        }
                         tracks.push(t);
                         added_this_round += 1;
                     }
@@ -4458,6 +4521,57 @@ impl VkApiClient {
                         failed_first = true;
                     }
                     break;
+                }
+            }
+        }
+
+        // If StreamMix returned too few unique tracks after dedup/exclude, supplement from VK recommendations
+        if !failed_first && tracks.len() < target / 2 {
+            let rec_offset = ((exclude_keys.len() * 7) % 120) as i64;
+            if let Ok(rec_res) = self
+                .call_method(
+                    "audio.getRecommendations",
+                    &[
+                        ("offset", rec_offset.to_string()),
+                        ("count", (target * 2).min(40).to_string()),
+                        ("shuffle", "1".to_string()),
+                    ],
+                )
+                .await
+            {
+                if let Some(items) = rec_res.get("items").and_then(|v| v.as_array()) {
+                    let mut extras: Vec<VkTrack> = Vec::new();
+                    for raw in items {
+                        let t = self.map_track(raw, false);
+                        if t.key.is_empty() || !seen.insert(t.key.clone()) {
+                            continue;
+                        }
+                        if t.is_restricted && t.url.is_empty() {
+                            continue;
+                        }
+                        let meta_key = (
+                            t.artist.trim().to_lowercase(),
+                            t.title.trim().to_lowercase(),
+                        );
+                        if !meta_key.0.is_empty() && !meta_key.1.is_empty() && !seen_meta.insert(meta_key) {
+                            continue;
+                        }
+                        extras.push(t);
+                    }
+                    // Lightweight pseudo-rotation so fresh recommendations aren't identical order
+                    if !extras.is_empty() {
+                        let seed = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.subsec_nanos() as usize)
+                            .unwrap_or(0);
+                        let elen = extras.len();
+                        for i in (1..elen).rev() {
+                            let j = (seed.wrapping_mul(1103515245).wrapping_add(i * 12345)) % (i + 1);
+                            extras.swap(i, j);
+                        }
+                        let need = target.saturating_sub(tracks.len());
+                        tracks.extend(extras.into_iter().take(need));
+                    }
                 }
             }
         }
@@ -4763,7 +4877,11 @@ fn score_music_video_item(
         "karaoke", "сведение", "fl studio", "разбор", "на гитаре", "аккорды", "урок",
         "реакция", "reaction", "обзор", "кавер", "cover", "мэшап", "mashup", "подборка",
         "топ 10", "топ 15", "топ 20", "snippet", "сниппет", "пародия", "parody",
-        "1 hour", "10 hours",
+        "1 hour", "10 hours", "edit", "эдит", "amv", "тизер", "teaser", "трейлер",
+        "trailer", "fan", "фан", "tiktok", "тикток", "type beat", "интервью", "interview",
+        "стрим", "stream", "подкаст", "podcast", "концерт", "выступление", "lyric",
+        "lyrics", "текст", "аудио", "audio", "visualizer", "визуализатор", "remix",
+        "ремикс", "8d", "live",
     ];
     let padded_vid = format!(" {norm_vid} ");
     for bad in REJECT {
@@ -4800,33 +4918,33 @@ fn score_music_video_item(
     let artist_hit = artist_tokens
         .iter()
         .any(|t| vid_tokens.contains(t.as_str()));
-    if !artist_hit && !(title_tokens.len() >= 3 && title_hits == title_tokens.len()) {
+    if !artist_hit {
         return None;
     }
 
+    let mut has_official_kw = false;
     let mut score = 10.0;
-    for good in ["official video", "official music video", "music video", "клип", "премьера"] {
-        if norm_vid.contains(good) {
+    for good in ["official video", "official music video", "music video", "клип", "премьера", "mv"] {
+        if padded_vid.contains(&format!(" {good} ")) || (good.contains(' ') && norm_vid.contains(good)) {
             score += 40.0;
+            has_official_kw = true;
             break;
         }
     }
-    if padded_vid.contains(" live ") {
-        score += 12.0;
-    }
-    for weak in ["lyric", "lyrics", "текст", "аудио", "audio"] {
-        if padded_vid.contains(&format!(" {weak} ")) {
-            score -= 35.0;
-            break;
-        }
-    }
-    if duration_sec > 0 && (video_dur as i64 - duration_sec as i64).abs() <= 45 {
+    let close_dur = duration_sec > 0 && (video_dur as i64 - duration_sec as i64).abs() <= 45;
+    if close_dur {
         score += 25.0;
+    }
+    if !has_official_kw && !(views >= 15_000 && close_dur) {
+        return None;
     }
     if !is_hls {
         score += 15.0;
     }
     score += ((views.max(1) as f64).log10()) * 4.0;
+    if score < 55.0 {
+        return None;
+    }
     Some(score)
 }
 
@@ -4902,6 +5020,38 @@ fn pick_largest_image_url(arr: Option<&Vec<Value>>) -> String {
     best
 }
 
+fn extract_playlist_genres(raw: &Value) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push_name = |name: &str| {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed.to_string());
+        }
+    };
+    if let Some(arr) = raw.get("genres").and_then(|v| v.as_array()) {
+        for g in arr {
+            if let Some(name) = g.get("name").and_then(|v| v.as_str()) {
+                push_name(name);
+            }
+        }
+    }
+    if let Some(name) = raw
+        .get("main_genre")
+        .and_then(|v| v.get("name"))
+        .and_then(|v| v.as_str())
+    {
+        push_name(name);
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
 fn parse_mini_app_link(action_url: &str) -> (Option<i64>, Option<String>) {
     let trimmed = action_url.trim();
     if trimmed.is_empty() {
@@ -4966,9 +5116,9 @@ mod tests {
 
     #[test]
     fn music_video_strict_matcher_works() {
-        // Exact match with co-artists
+        // Exact official clip match with co-artists
         let ok = score_music_video_item(
-            "Платина & OG Buda - Это не любовь",
+            "Платина & OG Buda - Это не любовь (Official Video)",
             223,
             1200,
             false,
@@ -4977,6 +5127,18 @@ mod tests {
             220,
         );
         assert!(ok.is_some());
+
+        // Popular clip without explicit "official video" keyword still accepted if artist matches & views >= 15k
+        let popular_ok = score_music_video_item(
+            "Платина & OG Buda - Это не любовь",
+            223,
+            25000,
+            false,
+            "Платина feat. OG Buda",
+            "Это не любовь",
+            220,
+        );
+        assert!(popular_ok.is_some());
 
         // Different song by the same artist must be rejected
         let wrong_song = score_music_video_item(
@@ -5002,16 +5164,28 @@ mod tests {
         );
         assert!(junk.is_none());
 
-        // Live performance of the exact song is accepted when valid duration
-        let exact_live = score_music_video_item(
+        // Random aesthetic/smoke video without artist match must be rejected
+        let no_artist = score_music_video_item(
+            "порезы на руках клип 8-1-2 aesthetic",
+            142,
+            50000,
+            false,
+            "FORTUNA 812, elox1m",
+            "порезы на руках",
+            142,
+        );
+        assert!(no_artist.is_none());
+
+        // Live/lyric/edit videos must be rejected so living cover is used instead
+        let live_reject = score_music_video_item(
             "FEDUK - Напомни (LIVE @ Авторадио)",
             174,
-            1017,
+            50000,
             false,
             "FEDUK",
             "Напомни",
             157,
         );
-        assert!(exact_live.is_some());
+        assert!(live_reject.is_none());
     }
 }

@@ -135,7 +135,7 @@ export function MiniPlayer({
                 {isInLibrary ? <IconHeartFilled size={14} /> : <IconHeart size={14} />}
               </button>
             )}
-            <button className="mini-icon-btn" title="Развернуть (Ctrl+M)" onClick={onExpand}>
+            <button className="mini-icon-btn" title="Развернуть" onClick={onExpand}>
               <IconMaximize size={15} />
             </button>
           </div>

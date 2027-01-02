@@ -301,6 +301,76 @@ fn open_external_url(app: AppHandle, url: String) {
 }
 
 #[tauri::command]
+async fn vk_resolve_album_genres(
+    state: State<'_, AppState>,
+    albums: Vec<crate::types::VkAlbumGenreQuery>,
+) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+    Ok(state.vk.resolve_album_genres(&albums).await)
+}
+
+#[tauri::command]
+async fn open_in_app_webview(
+    app: AppHandle,
+    url: String,
+    title: Option<String>,
+) -> Result<(), String> {
+    let trimmed = url.trim();
+    let parsed = tauri::Url::parse(trimmed).map_err(|e| format!("Некорректный URL: {e}"))?;
+    if parsed.scheme() != "https" {
+        return Err("Разрешены только HTTPS-ссылки".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_blocked_local = host.is_empty()
+        || host == "localhost"
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host == "[::1]"
+        || host == "0.0.0.0"
+        || host.ends_with(".local");
+    if is_blocked_local {
+        return Err(format!("Недопустимый локальный адрес: {host}"));
+    }
+
+    let win_title = title
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "VK Музыка".to_string());
+
+    let mut label = "vk-miniapp".to_string();
+    if let Some(existing) = app.get_webview_window("vk-miniapp") {
+        if existing.navigate(parsed.clone()).is_ok() {
+            let _ = existing.set_title(&win_title);
+            let _ = existing.unminimize();
+            let _ = existing.show();
+            let _ = existing.set_focus();
+            return Ok(());
+        }
+        let _ = existing.close();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        label = format!("vk-miniapp-{ts}");
+    }
+
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        &label,
+        tauri::WebviewUrl::External(parsed),
+    )
+    .title(&win_title)
+    .inner_size(460.0, 820.0)
+    .resizable(true)
+    .center()
+    .build()
+    .map_err(|e| format!("Не удалось открыть окно: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
 async fn vk_similar_tracks(
     state: State<'_, AppState>,
     target_audio_key: String,
@@ -1216,6 +1286,8 @@ fn main() {
             vk_mini_app_url,
             vk_search_collections,
             open_external_url,
+            open_in_app_webview,
+            vk_resolve_album_genres,
             vk_similar_tracks,
             vk_wave_tracks,
             vk_catalog,

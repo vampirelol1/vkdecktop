@@ -165,8 +165,8 @@ export function AudioVisualizer({
 
       ctx.clearRect(0, 0, width, height);
       const accent = getAccent(now);
-      const analyser = isPlaying ? getAnalyser() : null;
-      const useDemo = !analyser && isPreview;
+      const useDemo = isPreview;
+      const analyser = !isPreview && isPlaying ? getAnalyser() : null;
 
       if (!analyser && !useDemo) {
         drawStatic(accent);

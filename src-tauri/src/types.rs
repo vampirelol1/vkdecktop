@@ -140,6 +140,8 @@ pub struct AppSettings {
     pub player_bar_style: String,
     #[serde(default)]
     pub capsule_dark: bool,
+    #[serde(default = "default_true")]
+    pub garland: bool,
     #[serde(default = "default_auto_theme_mode")]
     pub auto_theme_mode: String,
     #[serde(default = "default_auto_theme_light")]
@@ -186,6 +188,7 @@ impl Default for AppSettings {
             auto_check_updates: true,
             player_bar_style: default_player_bar_style(),
             capsule_dark: false,
+            garland: true,
             auto_theme_mode: default_auto_theme_mode(),
             auto_theme_light: default_auto_theme_light(),
             auto_theme_dark: default_auto_theme_dark(),
@@ -227,6 +230,7 @@ pub struct SettingsPatch {
     pub auto_check_updates: Option<bool>,
     pub player_bar_style: Option<String>,
     pub capsule_dark: Option<bool>,
+    pub garland: Option<bool>,
     pub auto_theme_mode: Option<String>,
     pub auto_theme_light: Option<String>,
     pub auto_theme_dark: Option<String>,
@@ -394,6 +398,8 @@ pub struct VkTrack {
     pub date: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre_id: Option<i64>,
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_key: Option<String>,
@@ -444,6 +450,18 @@ pub struct VkPlaylist {
     pub plays: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_following: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genres: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VkAlbumGenreQuery {
+    pub key: String,
+    pub owner_id: i64,
+    pub album_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

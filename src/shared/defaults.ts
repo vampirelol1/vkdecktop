@@ -41,6 +41,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoCheckUpdates: true,
   playerBarStyle: 'classic',
   capsuleDark: false,
+  garland: true,
   equalizer: {
     enabled: false,
     preset: 'flat',

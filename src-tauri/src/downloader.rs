@@ -640,6 +640,7 @@ where
                 thumb_url: None,
                 date: None,
                 year: None,
+                genre_id: None,
                 url: resolve_media_url(&full_path),
                 access_key: None,
                 lyrics_id: None,

@@ -54,6 +54,7 @@ interface Props {
   muted: boolean;
   palette: [string, string, string, string] | null;
   cinemaBeatGlow: boolean;
+  markReplaced?: boolean;
   onLayoutChange: (next: FocusLayout) => void;
   getAnalyser: () => AnalyserNode | null;
   onClose: () => void;
@@ -188,6 +189,7 @@ export function CinemaMode({
   muted,
   palette,
   cinemaBeatGlow,
+  markReplaced = true,
   onLayoutChange,
   getAnalyser,
   onClose,
@@ -703,8 +705,8 @@ export function CinemaMode({
           </div>
           {track.coverUrl && (
             <div
-              className={`cinema-cover-fallback ${isPlaying ? 'playing' : ''}`}
-              style={{ backgroundImage: `url("${toCachedCoverUrl(track.thumbUrl || track.coverUrl)}")` }}
+              className={`cinema-cover-fallback cinema-living-cover ${isPlaying ? 'playing' : ''}`}
+              style={{ backgroundImage: `url("${toCachedCoverUrl(track.coverUrl || track.thumbUrl)}")` }}
               aria-hidden="true"
             />
           )}
@@ -860,7 +862,12 @@ export function CinemaMode({
                 <div className="cinema-q-cover fallback"><IconTrackNote size={18} /></div>
               )}
               <div className="cinema-q-meta">
-                <div className="cinema-q-title">{qt.title}</div>
+                <div className="cinema-q-title-row">
+                  <span className="cinema-q-title">{qt.title}</span>
+                  {markReplaced && qt.isReplaced && (
+                    <span className="replaced-pill" title="Подменён FckCensor VK">⇄</span>
+                  )}
+                </div>
                 <div className="cinema-q-artist">{qt.artist}</div>
               </div>
               {isCurrent && isPlaying && (
@@ -894,7 +901,12 @@ export function CinemaMode({
             fallback={<div className="cinema-pill-cover fallback"><IconTrackNote size={18} /></div>}
           />
           <div className="cinema-pill-meta">
-            <div className="cinema-pill-title">{track.title}</div>
+            <div className="cinema-pill-title-row">
+              <span className="cinema-pill-title">{track.title}</span>
+              {markReplaced && track.isReplaced && (
+                <span className="replaced-pill" title="Подменён FckCensor VK">⇄</span>
+              )}
+            </div>
             <div className="cinema-pill-artists">
               <ArtistLinks
                 track={track}

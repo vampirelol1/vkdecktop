@@ -468,17 +468,39 @@ export function ArtistPage({
   };
 
   const handleOpenBanner = async (banner: VkArtistBanner) => {
-    const targetUrl =
-      banner.actionUrl ||
-      (banner.appId
-        ? `https://vk.com/app${banner.appId}${banner.hash ? `#${banner.hash}` : ''}`
-        : '');
+    let appId = banner.appId;
+    let hash = banner.hash;
+    if (!appId && banner.actionUrl) {
+      const m = banner.actionUrl.match(/vk\.(?:com|ru)\/app(\d+)/i);
+      if (m) appId = Number(m[1]);
+      if (!hash) {
+        const hi = banner.actionUrl.indexOf('#');
+        if (hi >= 0) hash = banner.actionUrl.slice(hi + 1).trim() || undefined;
+      }
+    }
+    let targetUrl = '';
+    if (appId) {
+      targetUrl = `https://m.vk.ru/app${appId}${hash ? `#${hash}` : ''}`;
+    } else if (banner.actionUrl) {
+      targetUrl = banner.actionUrl.replace(/^https:\/\/(?:m\.)?vk\.com\//i, 'https://m.vk.ru/');
+    }
     if (!targetUrl) {
       onNotify?.('Ссылка на мини-приложение не найдена', 'err');
       return;
     }
+    const title = banner.title || 'Итоги года артиста';
+    if (window.vkDesktop.openInAppWebview) {
+      try {
+        await window.vkDesktop.openInAppWebview(targetUrl, title);
+        onNotify?.(`Открываем «${title}» в окне Vexa`, 'info');
+      } catch (err) {
+        console.error('[openInAppWebview]', err);
+        onNotify?.(`Не удалось открыть встроенное окно: ${String(err)}`, 'err');
+      }
+      return;
+    }
     await window.vkDesktop.openExternalUrl(targetUrl);
-    onNotify?.(`Открываем «${banner.title || 'Итоги года артиста'}» в браузере`, 'info');
+    onNotify?.(`Открываем «${title}» в браузере`, 'info');
   };
 
   const checkInLib = (t: VkTrack) =>
@@ -1192,7 +1214,7 @@ export function ArtistPage({
               <button
                 type="button"
                 className="icon-btn"
-                title="Закрыть (Esc)"
+                title="Закрыть"
                 onClick={() => setVideoModal(null)}
               >
                 <IconClose size={16} />

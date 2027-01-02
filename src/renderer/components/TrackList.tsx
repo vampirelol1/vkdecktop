@@ -545,7 +545,7 @@ export const TrackList = memo(function TrackList({
             </button>
           )}
 
-          <button type="button" className="bulk-close" title="Сбросить выделение (Esc)" onClick={clearSelection}>
+          <button type="button" className="bulk-close" title="Сбросить выделение" onClick={clearSelection}>
             <IconClose size={14} />
           </button>
         </div>
